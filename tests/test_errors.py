@@ -1,14 +1,47 @@
 import pytest
 
+import bazarr_plugin_sdk
+from bazarr_plugin_sdk import (
+    BUDGET_EXCEEDED,
+    CONFLICT,
+    DENIED,
+    DEPENDENCY_UNAVAILABLE,
+    INVALID_CONFIG,
+    NOT_CONFIGURED,
+    NOT_FOUND,
+    RATE_LIMITED,
+    TIMEOUT,
+)
 from bazarr_plugin_sdk._protocol.worker_channel import OperationError
-from bazarr_plugin_sdk.errors import ERROR_CODES, PluginError
+from bazarr_plugin_sdk.errors import ERROR_CODES, RETRYABLE_CODES, PluginError
 
 
 def test_the_vocabulary_matches_the_contract():
     assert ERROR_CODES == {
         "auth_required", "invalid_config", "rate_limited", "quota_exhausted", "dependency_unavailable",
-        "declined", "cancelled", "partial", "internal", "sandbox_blocked",
+        "not_configured", "declined", "cancelled", "partial", "internal", "sandbox_blocked",
+        "timeout", "not_found", "conflict", "budget_exceeded", "denied",
     }
+    assert RETRYABLE_CODES == {"rate_limited", "dependency_unavailable"}
+    assert (TIMEOUT, NOT_FOUND, CONFLICT, BUDGET_EXCEEDED, DENIED) == (
+        "timeout", "not_found", "conflict", "budget_exceeded", "denied",
+    )
+    assert (DEPENDENCY_UNAVAILABLE, NOT_CONFIGURED, RATE_LIMITED, INVALID_CONFIG) == (
+        "dependency_unavailable", "not_configured", "rate_limited", "invalid_config",
+    )
+    assert PluginError(NOT_CONFIGURED, "missing backend").retryable is False
+    for name in (
+        "TIMEOUT",
+        "NOT_FOUND",
+        "CONFLICT",
+        "BUDGET_EXCEEDED",
+        "DENIED",
+        "DEPENDENCY_UNAVAILABLE",
+        "NOT_CONFIGURED",
+        "RATE_LIMITED",
+        "INVALID_CONFIG",
+    ):
+        assert name in bazarr_plugin_sdk.__all__
 
 
 def test_a_plugin_error_is_an_operation_error_of_the_wire_protocol():
