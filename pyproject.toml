@@ -16,7 +16,7 @@ dependencies = []
 bazarr-plugin = "bazarr_plugin_sdk.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "packaging>=26.4"]
+dev = ["pytest>=8", "packaging>=26.4", "tomli>=2; python_version < '3.11'"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
