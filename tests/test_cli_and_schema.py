@@ -3542,12 +3542,12 @@ def test_cli_auth_non_utf8_inputs_and_retry_after_redaction(
         _stop_server(srv, th)
 
 
-def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_cli_auth_loopback_retry_destination_stdin_and_userinfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import socket
     import subprocess
     import sys
 
-    # P1-1: localhost.localdomain is never trusted for HTTP password transmission; localhost must resolve to loopback.
+    # localhost.localdomain is never trusted for HTTP password transmission; localhost must resolve to loopback.
     assert cli._is_verified_loopback_host("127.0.0.1") is True
     assert cli._is_verified_loopback_host("::1") is True
     assert cli._is_verified_loopback_host("localhost.localdomain") is False
@@ -3570,7 +3570,7 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
     assert "non-loopback" in str(ld_exc.value)
     assert sess_ld.password is None
 
-    # P2-1: _AuthSession bound to scheme, host, effective port, and base path.
+    # _AuthSession bound to scheme, host, effective port, and base path.
     pkg = tmp_path / "pkg.zip"
     pkg.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
     https_sess = cli._AuthSession("https://example.com/bazarr", api_key="k", password="pw")
@@ -3587,7 +3587,7 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
         assert mis_exc.value.fatal is True
         assert "does not match" in str(mis_exc.value)
 
-    # P2-5: embedded URL credentials rejected and structurally redacted.
+    # Embedded URL credentials rejected and structurally redacted.
     with pytest.raises(cli.CliError) as ui_exc:
         cli._AuthSession("https://alice:topsecret@example.com", api_key="k")
     assert ui_exc.value.fatal is True
@@ -3595,7 +3595,7 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
     sanitized = cli._sanitize_secrets("failed https://alice:s3cr3t@example.com/a?apikey=xyz&password=pqr", ())
     assert "s3cr3t" not in sanitized and "xyz" not in sanitized and "pqr" not in sanitized
 
-    # P2-2: password file preserves embedded CR and strips only trailing CR/LF; real subprocess rejects invalid UTF-8 stdin.
+    # Password file preserves embedded CR and strips only trailing CR/LF; real subprocess rejects invalid UTF-8 stdin.
     pw_file = tmp_path / "pw.bin"
     pw_file.write_bytes(b"keep\rmiddle \r\n\n")
     assert cli._read_password_file(str(pw_file)) == "keep\rmiddle "
@@ -3620,7 +3620,7 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
         assert b"Traceback" not in proc.stderr
         assert b"not valid UTF-8" in proc.stderr
 
-    # P1-2: retried install returning 429 is fatal and clears password, basic_header, and cookies.
+    # Retried install returning 429 is fatal and clears password, basic_header, and cookies.
     sess = cli._AuthSession("http://127.0.0.1:6767", api_key="k", username="u", password="pw")
     calls = []
 
@@ -3644,12 +3644,12 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
     assert sess.password is None and sess.basic_header is None and len(sess.cookie_jar) == 0
 
 
-def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_cli_auth_pinning_settings_errors_urls_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import socket
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import threading
 
-    # P1-1: single DNS lookup pinned for http://localhost (no second getaddrinfo / DNS rebinding).
+    # Single DNS lookup pinned for http://localhost (no second getaddrinfo / DNS rebinding).
     class _OkHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             self.send_response(200)
@@ -3685,7 +3685,7 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
         server.shutdown()
         server.server_close()
 
-    # P1-1: cached Basic reuse over non-loopback http:// is blocked before sending.
+    # Cached Basic reuse over non-loopback http:// is blocked before sending.
     pkg = tmp_path / "pkg.zip"
     pkg.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
     sent: list[str] = []
@@ -3707,7 +3707,7 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
     assert bad_sess.basic_header is None and bad_sess.password is None
     assert all(not u.endswith(cli.INSTALL_PATH) for u in sent)
 
-    # P1-2: settings discovery 401/403/429 raises fatal CliError and clears session.
+    # Settings discovery 401/403/429 raises fatal CliError and clears session.
     for code in (401, 403, 429):
 
         def fail_settings(opener, method, url, **kw):
@@ -3720,7 +3720,7 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
         assert s_exc.value.fatal is True and s_exc.value.status_code == code
         assert s.password is None
 
-    # P2-1 & P2-3: empty query/fragment delimiters and malformed ports/IPv6 raise fatal CliError.
+    # Empty query/fragment delimiters and malformed ports/IPv6 raise fatal CliError.
     for bad_url in (
         "http://127.0.0.1:6767?",
         "http://127.0.0.1:6767#",
@@ -3734,13 +3734,14 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
             cli._validate_base_url(bad_url)
         assert u_exc.value.fatal is True
 
-    # P2-5: apostrophe userinfo, scheme-relative URLs, and apostrophe query values redacted.
+    # Apostrophe userinfo, scheme-relative URLs, and apostrophe query values redacted.
     msg = "failed https://alice:o'brien@example.com/a and //bob:s3cr'3t@example.com/b?apikey=a'b&password=c'd"
     redacted = cli._sanitize_secrets(msg, ())
     for secret in ("o'brien", "brien", "s3cr'3t", "a'b", "c'd"):
         assert secret not in redacted, redacted
 
-    # R9 P1-1 & P2-3: percent-encoded / ambiguous hosts and malformed bracketed IPv6 rejected; literal IPs pinned.
+    # Percent-encoded / ambiguous hosts, embedded control chars, and malformed bracketed IPv6 rejected; literal IPs pinned.
+    assert cli._validate_base_url("https://[::ffff:192.0.2.1]:6767/") == "https://[::ffff:192.0.2.1]:6767"
     assert cli._resolve_verified_loopback("127.0.0.1%2e0.0.1", 6767) is None
     assert cli._resolve_verified_loopback("127.0.0.1%evil.example", 6767) is None
     assert cli._resolve_verified_loopback("::1%25lo", 6767) is None
@@ -3753,6 +3754,9 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
         "http://[::1]x",
         "http://127.0.0.1:",
         "http://..:6767",
+        "http://127.0.0.1\t:6767",
+        "http://127.0.0.1\r\n:6767",
+        "http://127.0.0.1:6767/ba\nzarr",
     ):
         with pytest.raises(cli.CliError) as a_exc:
             cli._validate_base_url(bad_auth)
