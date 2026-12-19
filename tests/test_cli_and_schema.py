@@ -3761,6 +3761,16 @@ def test_cli_auth_pinning_settings_errors_urls_and_redaction(tmp_path: Path, mon
         with pytest.raises(cli.CliError) as a_exc:
             cli._validate_base_url(bad_auth)
         assert a_exc.value.fatal is True
+    for leaky_url in (
+        "http://alice:pa\ns3cr3tval@127.0.0.1:6767",
+        "http://alice:pa\ts3cr3tval@127.0.0.1:6767",
+        "http://alice:pa\rs3cr3tval@127.0.0.1:6767",
+        "http://alice:pa s3cr3tval@127.0.0.1:6767",
+    ):
+        with pytest.raises(cli.CliError) as l_exc:
+            cli._validate_base_url(leaky_url)
+        assert "s3cr3tval" not in str(l_exc.value)
+        assert "alice" not in str(l_exc.value)
     lit_sess = cli._AuthSession("http://127.0.0.1:6767", api_key="secret-api-key", password="pw")
     cli._ensure_password_transport(lit_sess, lit_sess.base_url)
     assert any(isinstance(h, cli._LoopbackPinnedHTTPHandler) for h in lit_sess.opener.handlers)
