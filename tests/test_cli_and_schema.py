@@ -3739,3 +3739,27 @@ def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, 
     redacted = cli._sanitize_secrets(msg, ())
     for secret in ("o'brien", "brien", "s3cr'3t", "a'b", "c'd"):
         assert secret not in redacted, redacted
+
+    # R9 P1-1 & P2-3: percent-encoded / ambiguous hosts and malformed bracketed IPv6 rejected; literal IPs pinned.
+    assert cli._resolve_verified_loopback("127.0.0.1%2e0.0.1", 6767) is None
+    assert cli._resolve_verified_loopback("127.0.0.1%evil.example", 6767) is None
+    assert cli._resolve_verified_loopback("::1%25lo", 6767) is None
+    assert cli._is_loopback_host("127.0.0.1%evil") is False
+    for bad_auth in (
+        "http://127.0.0.1%2e0.0.1:6767",
+        "http://127.0.0.1%evil.example:6767",
+        "http://[::1%25lo]:6767",
+        "http://[::1]foo:6767",
+        "http://[::1]x",
+        "http://127.0.0.1:",
+        "http://..:6767",
+    ):
+        with pytest.raises(cli.CliError) as a_exc:
+            cli._validate_base_url(bad_auth)
+        assert a_exc.value.fatal is True
+    lit_sess = cli._AuthSession("http://127.0.0.1:6767", api_key="secret-api-key", password="pw")
+    cli._ensure_password_transport(lit_sess, lit_sess.base_url)
+    assert any(isinstance(h, cli._LoopbackPinnedHTTPHandler) for h in lit_sess.opener.handlers)
+    with pytest.raises(cli.CliError) as unp_exc:
+        lit_sess.opener.open("http://203.0.113.10:6767/ping", timeout=1)
+    assert unp_exc.value.fatal is True
