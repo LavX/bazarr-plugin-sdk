@@ -3434,3 +3434,109 @@ def test_cli_auth_secret_redaction(
         assert "logout" not in state.account_actions
     finally:
         _stop_server(srv, th)
+
+
+def test_cli_auth_non_utf8_inputs_and_retry_after_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "bin_ext"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-bin-secret-1"
+    _clear_auth_env(monkeypatch, api_key)
+
+    # Non-UTF-8 --password-stdin and --api-key-stdin exit fatally without traceback.
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"prefix\xff\xfe"), encoding="utf-8"))
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--password-stdin"]) == 1
+    err_pw_stdin = capsys.readouterr().err
+    assert "UTF-8" in err_pw_stdin
+    assert "0xff" not in err_pw_stdin and "prefix" not in err_pw_stdin
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"key\xff\xfe"), encoding="utf-8"))
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--api-key-stdin"]) == 1
+    err_key_stdin = capsys.readouterr().err
+    assert "UTF-8" in err_key_stdin
+    assert "0xff" not in err_key_stdin
+
+    # Non-UTF-8 --api-key-file exits fatally without traceback.
+    bad_key_file = tmp_path / "bad_key.bin"
+    bad_key_file.write_bytes(b"k\x80\xff")
+    assert (
+        cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--api-key-file", str(bad_key_file)])
+        == 1
+    )
+    assert "UTF-8" in capsys.readouterr().err
+
+    # Non-UTF-8 --password-file exits fatally without retry in dev loop.
+    bad_pw_file = tmp_path / "bad_pw.bin"
+    bad_pw_file.write_bytes(b"secret\xff\xfe")
+    state = _MockAuthBazarrState(api_key, mode="form", username="alice", password="pw")
+    srv, th, url = _start_mock_auth_bazarr(state)
+    try:
+        rc_bin = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            max_polls=3,
+            sleep_fn=lambda _s: (_ for _ in ()).throw(AssertionError("non-UTF-8 password file must be fatal")),
+            username="alice",
+            password_file=str(bad_pw_file),
+        )
+        assert rc_bin == 1
+        err_pw_file = capsys.readouterr().err
+        assert "UTF-8" in err_pw_file
+        assert "0xff" not in err_pw_file and "secret" not in err_pw_file
+        assert state.login_calls == 0
+
+        # 429 Retry-After header containing the cleared --password-file password must be redacted.
+        file_pw = "file-only-pw@429"
+        good_pw_file = tmp_path / "good_pw.txt"
+        good_pw_file.write_text(f"{file_pw}\n", encoding="utf-8")
+        state.expected_password = file_pw
+        state.login_fail_status = None
+        state.confirm_fail_status = 429
+        state.retry_after = f"120 {file_pw} {quote_plus(file_pw)}"
+        session = cli._AuthSession(url, api_key=api_key, username="alice", password_file=str(good_pw_file))
+        rc_429 = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            max_polls=3,
+            sleep_fn=lambda _s: (_ for _ in ()).throw(AssertionError("429 must be fatal")),
+            auth_session=session,
+        )
+        assert rc_429 == 1
+        assert session.password is None
+        err_429 = capsys.readouterr().err
+        assert "429" in err_429 and "120" in err_429
+        assert "[REDACTED]" in err_429
+        assert file_pw not in err_429
+        assert quote_plus(file_pw) not in err_429
+        session.clear()
+
+        # main() fallback redaction covers BAZARR_PASSWORD and _http_json redacts url.
+        env_pw = "env-pw-fallback@1"
+        monkeypatch.setenv("BAZARR_PASSWORD", env_pw)
+        opener = cli._build_opener(url)
+        with pytest.raises(cli.CliError) as url_exc:
+            cli._http_json(
+                opener,
+                "GET",
+                f"{url}/missing?leak={quote_plus(env_pw)}&raw={env_pw}",
+                api_key=api_key,
+                secrets=(env_pw, quote_plus(env_pw)),
+            )
+        msg = str(url_exc.value)
+        assert env_pw not in msg and quote_plus(env_pw) not in msg
+        assert "[REDACTED]" in msg
+
+        monkeypatch.setattr(cli, "cmd_schema", lambda _args: (_ for _ in ()).throw(cli.CliError(f"boom {env_pw}")))
+        assert cli.main(["schema"]) == 1
+        err_main = capsys.readouterr().err
+        assert env_pw not in err_main and "[REDACTED]" in err_main
+        assert "logout" not in state.account_actions
+    finally:
+        _stop_server(srv, th)

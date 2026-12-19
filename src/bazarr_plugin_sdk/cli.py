@@ -1488,11 +1488,9 @@ def _http_request(
                 pass
         return int(exc.code), resp_headers, raw_err
     except urllib.error.URLError as exc:
-        detail = _sanitize_secrets(str(exc.reason), all_secrets)
-        raise CliError(f"request failed for {method} {url}: {detail}") from None
+        raise CliError(_sanitize_secrets(f"request failed for {method} {url}: {exc.reason}", all_secrets)) from None
     except OSError as exc:
-        detail = _sanitize_secrets(str(exc), all_secrets)
-        raise CliError(f"request failed for {method} {url}: {detail}") from None
+        raise CliError(_sanitize_secrets(f"request failed for {method} {url}: {exc}", all_secrets)) from None
 
 
 def _http_json(
@@ -1530,23 +1528,23 @@ def _http_json(
                 raw_auth_type = err_payload.get("auth_type")
                 auth_type = raw_auth_type.strip().lower() if isinstance(raw_auth_type, str) else None
                 raise _ConfirmPasswordRequired(_CONFIRM_PASSWORD_GUIDANCE, auth_type=auth_type) from None
-        detail = _sanitize_secrets(stripped or f"HTTP {status}", all_secrets)
-        raise CliError(f"HTTP {status} from {method} {url}: {detail}") from None
+        detail = stripped or f"HTTP {status}"
+        raise CliError(_sanitize_secrets(f"HTTP {status} from {method} {url}: {detail}", all_secrets)) from None
 
     if not raw.strip():
         return status, {}
     try:
         return status, json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise CliError(
-            f"invalid JSON response from {method} {url}: {_sanitize_secrets(str(exc), all_secrets)}"
-        ) from None
+        raise CliError(_sanitize_secrets(f"invalid JSON response from {method} {url}: {exc}", all_secrets)) from None
 
 
 def _read_password_file(path_str: str) -> str:
     path = Path(os.path.expanduser(path_str))
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise CliError(f"password file is not valid UTF-8: {path_str}", fatal=True) from None
     except OSError as exc:
         raise CliError(f"could not read password file {path_str}: {exc}", fatal=True) from None
     password = raw.rstrip("\r\n")
@@ -1572,17 +1570,17 @@ def _check_secure_cookie(session: _AuthSession, headers: Message, step: str) -> 
 
 def _raise_account_error(session: _AuthSession, step: str, status: int, headers: Message, raw: str) -> None:
     active_secrets = session.secrets()
-    detail = _sanitize_secrets(raw.strip() or f"HTTP {status}", active_secrets)
+    detail = raw.strip() or f"HTTP {status}"
     if status == 429:
         retry_after = headers.get("Retry-After")
         suffix = f" (Retry-After: {retry_after.strip()})" if retry_after and retry_after.strip() else ""
-        session.clear_password()
-        raise CliError(f"Bazarr+ {step} rate limited (HTTP 429){suffix}: {detail}", fatal=True)
-    if status in (401, 403):
-        session.clear_password()
-        raise CliError(f"Bazarr+ {step} failed (HTTP {status}): {detail}", fatal=True)
+        message = _sanitize_secrets(f"Bazarr+ {step} rate limited (HTTP 429){suffix}: {detail}", active_secrets)
+    elif status in (401, 403):
+        message = _sanitize_secrets(f"Bazarr+ {step} failed (HTTP {status}): {detail}", active_secrets)
+    else:
+        message = _sanitize_secrets(f"Bazarr+ {step} failed unexpectedly (HTTP {status}): {detail}", active_secrets)
     session.clear_password()
-    raise CliError(f"Bazarr+ {step} failed unexpectedly (HTTP {status}): {detail}", fatal=True)
+    raise CliError(message, fatal=True)
 
 
 def _post_account_form(
@@ -2002,14 +2000,21 @@ def _resolve_api_key(args: argparse.Namespace) -> str:
         path = Path(os.path.expanduser(str(key_file)))
         try:
             key = path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            raise CliError(f"API key file is not valid UTF-8: {key_file}", fatal=True) from None
         except OSError as exc:
-            raise CliError(f"could not read API key file {key_file}: {exc}") from None
+            raise CliError(f"could not read API key file {key_file}: {exc}", fatal=True) from None
         if not key:
             raise CliError(f"API key file is empty: {key_file}")
     elif from_stdin:
         if not bool(getattr(args, "yes", False)):
             raise CliError("--api-key-stdin cannot be combined with interactive prompts; pass --yes")
-        key = sys.stdin.read().strip()
+        try:
+            key = sys.stdin.read().strip()
+        except UnicodeDecodeError:
+            raise CliError("API key on stdin is not valid UTF-8", fatal=True) from None
+        except OSError as exc:
+            raise CliError(f"could not read API key from stdin: {exc}", fatal=True) from None
         if not key:
             raise CliError("no API key provided on stdin")
     else:
@@ -2041,7 +2046,12 @@ def _resolve_auth_options(args: argparse.Namespace) -> tuple[str | None, str | N
         raise CliError("--password-stdin cannot be combined with interactive prompts; pass --yes")
     password: str | None = None
     if pw_stdin:
-        password = sys.stdin.read().rstrip("\r\n")
+        try:
+            password = sys.stdin.read().rstrip("\r\n")
+        except UnicodeDecodeError:
+            raise CliError("password on stdin is not valid UTF-8", fatal=True) from None
+        except OSError as exc:
+            raise CliError(f"could not read password from stdin: {exc}", fatal=True) from None
         if not password:
             raise CliError("no password provided on stdin")
     allow_insecure = bool(getattr(args, "allow_insecure_password", False))
@@ -2435,7 +2445,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             or getattr(args, "api_key", None)
             or os.environ.get("BAZARR_API_KEY", "")
         )
-        print(f"error: {_sanitize_secrets(str(exc), (api_key,))}", file=sys.stderr)
+        env_pw = os.environ.get("BAZARR_PASSWORD", "")
+        trimmed_env_pw = env_pw.rstrip("\r\n")
+        fallback_secrets = (
+            api_key,
+            env_pw,
+            trimmed_env_pw,
+            urllib.parse.quote_plus(trimmed_env_pw) if trimmed_env_pw else "",
+            urllib.parse.quote(trimmed_env_pw, safe="") if trimmed_env_pw else "",
+        )
+        print(f"error: {_sanitize_secrets(str(exc), fallback_secrets)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
