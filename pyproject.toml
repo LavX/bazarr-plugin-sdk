@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bazarr-plugin-sdk"
-version = "0.1.0"
+version = "0.3.0"
 description = "The contract between a plugin and the Bazarr+ host."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,14 +12,17 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.scripts]
+bazarr-plugin = "bazarr_plugin_sdk.cli:main"
+
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "packaging>=26.4"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-bazarr_plugin_sdk = ["py.typed"]
+bazarr_plugin_sdk = ["py.typed", "schemas/*.json", "ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
