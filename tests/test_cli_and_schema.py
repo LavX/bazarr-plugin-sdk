@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import http.server
 import importlib.resources
@@ -25,7 +26,7 @@ from email.parser import BytesParser
 from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, quote_plus, urljoin, urlsplit
 
 import pytest
 
@@ -42,9 +43,23 @@ from bazarr_plugin_sdk.manifest_schema import (
     PERMISSIONS,
     PLATFORMS,
     RUNTIME_COMBINATIONS,
+    RESERVED_OPTION_SLOTS,
     SETTING_TYPES,
+    UI_ICON_ALLOWLIST,
     UI_KEYS,
+    UI_MAX_PAGES,
+    UI_MAX_WIDGETS,
+    UI_MEDIA_PANEL_KEYS,
     UI_MEDIA_TYPES,
+    UI_PAGE_KEYS,
+    UI_SETTINGS_PANEL_KEYS,
+    UI_SLOT_ID_RE,
+    UI_SLOT_LABEL_MAX,
+    UI_WIDGET_HEIGHT_DEFAULT,
+    UI_WIDGET_HEIGHT_MAX,
+    UI_WIDGET_HEIGHT_MIN,
+    UI_WIDGET_KEYS,
+    UI_WIDGET_SIZES,
     ManifestValidationError,
     bundle_sha256,
     bundle_sha256_bytes,
@@ -516,17 +531,218 @@ def test_validate_ui_block_rules() -> None:
         files={"sample_extension.py": d, "ui/index.html": d},
         ui={
             "entry": "ui/index.html",
-            "media_panel": {"label": "All", "media_types": ["movie", "series", "source", "sports"]},
+            "media_panel": {
+                "label": "All",
+                "icon": "custom-legacy_icon",
+                "media_types": ["movie", "series", "episode", "source", "sports", "sports_event"],
+            },
         },
     )
     assert validate_plugin_manifest(all_supported).ui is not None
-    for unsupported in ("podcast", "episode", "source_group"):
+    for unsupported in ("podcast", "source_group"):
         with pytest.raises(ManifestValidationError, match="unsupported types"):
             validate_plugin_manifest(
                 _minimal_plugin(
                     files={"sample_extension.py": d, "ui/index.html": d},
                     ui={"entry": "ui/index.html", "media_panel": {"label": "Bad", "media_types": [unsupported]}},
                 )
+            )
+
+
+def test_validate_ui_pages_widgets_and_optional_entry() -> None:
+    d = "a" * 64
+    files = {
+        "sample_extension.py": d,
+        "ui/index.html": d,
+        "ui/settings.html": d,
+        "ui/page.html": d,
+        "ui/widget.html": d,
+    }
+
+    # Valid pages + widgets with defaults, explicit options, shared entry, and same id across pages/widgets.
+    full = _minimal_plugin(
+        files=files,
+        ui={
+            "entry": "ui/index.html",
+            "pages": [
+                {"id": "overview", "label": "  Overview  "},
+                {
+                    "id": "logs",
+                    "label": "L" * UI_SLOT_LABEL_MAX,
+                    "entry": "ui/page.html",
+                    "icon": "activity",
+                    "full_bleed": True,
+                },
+            ],
+            "widgets": [
+                {"id": "overview", "label": "Summary"},
+                {
+                    "id": "metrics",
+                    "label": "Metrics",
+                    "entry": "ui/index.html",
+                    "size": "full",
+                    "height": UI_WIDGET_HEIGHT_MAX,
+                },
+            ],
+        },
+    )
+    parsed = validate_plugin_manifest(full)
+    assert parsed.ui is not None
+    assert parsed.ui["pages"][0] == {
+        "id": "overview",
+        "label": "Overview",
+        "entry": "ui/index.html",
+        "icon": "puzzle",
+        "full_bleed": False,
+    }
+    assert parsed.ui["pages"][1]["icon"] == "activity"
+    assert parsed.ui["pages"][1]["full_bleed"] is True
+    assert parsed.ui["widgets"][0] == {
+        "id": "overview",
+        "label": "Summary",
+        "entry": "ui/index.html",
+        "size": "half",
+        "height": UI_WIDGET_HEIGHT_DEFAULT,
+    }
+    assert parsed.ui["widgets"][1]["size"] == "full"
+    assert parsed.ui["widgets"][1]["height"] == UI_WIDGET_HEIGHT_MAX
+
+    # Optional top-level ui.entry when every declared slot provides its own entry.
+    for ui_block in (
+        {"settings_panel": {"entry": "ui/settings.html", "label": "Settings"}},
+        {"pages": [{"id": "p1", "label": "Page 1", "entry": "ui/page.html"}]},
+        {"widgets": [{"id": "w1", "label": "Widget 1", "entry": "ui/widget.html", "height": UI_WIDGET_HEIGHT_MIN}]},
+        {
+            "settings_panel": {"entry": "ui/settings.html"},
+            "pages": [{"id": "p1", "label": "Page 1", "entry": "ui/page.html"}],
+            "widgets": [{"id": "w1", "label": "Widget 1", "entry": "ui/widget.html"}],
+        },
+    ):
+        assert validate_plugin_manifest(_minimal_plugin(files=files, ui=ui_block)).ui is not None
+
+    invalid_ui_cases: list[tuple[dict[str, Any], str]] = [
+        ({}, "ui.entry is required"),
+        ({"media_panel": {"label": "M", "media_types": ["movie"]}}, "ui.entry is required"),
+        ({"settings_panel": {"label": "S"}}, "ui.entry is omitted"),
+        ({"pages": [{"id": "p1", "label": "P"}]}, "ui.entry is omitted"),
+        (
+            {"pages": [{"id": "p1", "label": "P1", "entry": "ui/page.html"}, {"id": "p2", "label": "P2"}]},
+            "ui.entry is omitted",
+        ),
+        ({"widgets": [{"id": "w1", "label": "W"}]}, "ui.entry is omitted"),
+        ({"pages": []}, "1 to 2"),
+        ({"widgets": []}, "1 to 2"),
+        (
+            {
+                "entry": "ui/index.html",
+                "pages": [{"id": f"p{i}", "label": f"P{i}"} for i in range(UI_MAX_PAGES + 1)],
+            },
+            "1 to 2",
+        ),
+        (
+            {
+                "entry": "ui/index.html",
+                "widgets": [{"id": f"w{i}", "label": f"W{i}"} for i in range(UI_MAX_WIDGETS + 1)],
+            },
+            "1 to 2",
+        ),
+        ({"entry": "ui/index.html", "pages": "bad"}, "1 to 2"),  # type: ignore[dict-item]
+        ({"entry": "ui/index.html", "pages": ["bad"]}, "must be an object"),  # type: ignore[dict-item]
+        (
+            {"entry": "ui/index.html", "pages": [{"id": "dup", "label": "A"}, {"id": "dup", "label": "B"}]},
+            "duplicates slot id",
+        ),
+        (
+            {"entry": "ui/index.html", "widgets": [{"id": "dup", "label": "A"}, {"id": "dup", "label": "B"}]},
+            "duplicates slot id",
+        ),
+        ({"entry": "ui/index.html", "pages": [{"id": "p1", "label": "A", "extra": 1}]}, "unsupported keys"),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "A", "extra": 1}]}, "unsupported keys"),
+        ({"entry": "ui/index.html", "pages": [{"id": "p1", "label": "   "}]}, "non-whitespace"),
+        ({"entry": "ui/index.html", "pages": [{"id": "p1", "label": "x" * (UI_SLOT_LABEL_MAX + 1)}]}, "1 to 48"),
+        ({"entry": "ui/index.html", "pages": [{"id": "p1", "label": 123}]}, "non-empty string"),
+        (
+            {"entry": "ui/index.html", "pages": [{"id": "p1", "label": "P", "icon": "custom-icon"}]},
+            "icon must be one of",
+        ),
+        ({"entry": "ui/index.html", "pages": [{"id": "p1", "label": "P", "full_bleed": "yes"}]}, "boolean"),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "size": "third"}]}, "size must be one of"),
+        (
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": UI_WIDGET_HEIGHT_MIN - 1}]},
+            "between",
+        ),
+        (
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": UI_WIDGET_HEIGHT_MAX + 1}]},
+            "between",
+        ),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": True}]}, "between"),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": False}]}, "between"),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": 240.5}]}, "between"),
+        ({"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": None}]}, "between"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui/missing.html"}]}, "declared in files"),
+        ({"widgets": [{"id": "w1", "label": "W", "entry": "ui/missing.html"}]}, "declared in files"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui/../index.html"}]}, "unsafe"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui/./index.html"}]}, "unsafe"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui//index.html"}]}, "unsafe"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": " ui/index.html "}]}, "unsafe"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui/\x00index.html"}]}, "unsafe"),
+        ({"pages": [{"id": "p1", "label": "P", "entry": "ui/.html"}]}, r"\.html"),
+    ]
+    for reserved in sorted(RESERVED_OPTION_SLOTS):
+        invalid_ui_cases.append(({"entry": "ui/index.html", "pages": [{"id": reserved, "label": "R"}]}, "reserved"))
+        invalid_ui_cases.append(({"entry": "ui/index.html", "widgets": [{"id": reserved, "label": "R"}]}, "reserved"))
+    for bad_id in ("", "1bad", "Bad", "a" * 33, "ok\n", "has space"):
+        invalid_ui_cases.append(({"entry": "ui/index.html", "pages": [{"id": bad_id, "label": "B"}]}, "id"))
+
+    for bad_ui, pattern in invalid_ui_cases:
+        with pytest.raises(ManifestValidationError, match=pattern):
+            validate_plugin_manifest(_minimal_plugin(files=files, ui=bad_ui))
+
+    # Optional Draft 2020-12 JSON Schema parity check when jsonschema is installed.
+    jsonschema_spec = importlib.util.find_spec("jsonschema")
+    if jsonschema_spec is not None:
+        import jsonschema
+
+        schema = load_plugin_json_schema()
+        jsonschema.Draft202012Validator.check_schema(schema)
+        validator = jsonschema.Draft202012Validator(schema)
+        assert list(validator.iter_errors(full)) == []
+        assert (
+            list(
+                validator.iter_errors(
+                    _minimal_plugin(files=files, ui={"settings_panel": {"entry": "ui/settings.html"}})
+                )
+            )
+            == []
+        )
+        assert (
+            list(
+                validator.iter_errors(
+                    _minimal_plugin(files=files, ui={"pages": [{"id": "p1", "label": "P", "entry": "ui/page.html"}]})
+                )
+            )
+            == []
+        )
+        schema_invalid_ui: list[dict[str, Any]] = [
+            {},
+            {"media_panel": {"label": "M", "media_types": ["movie"]}},
+            {"settings_panel": {"label": "S"}},
+            {"pages": [{"id": "p1", "label": "P"}]},
+            {"widgets": [{"id": "w1", "label": "W1", "entry": "ui/widget.html"}, {"id": "w2", "label": "W2"}]},
+            {"pages": []},
+            {"entry": "ui/index.html", "pages": [{"id": "constructor", "label": "R"}]},
+            {"entry": "ui/index.html", "pages": [{"id": "p1", "label": "   "}]},
+            {"entry": "ui/index.html", "pages": [{"id": "p1", "label": "x" * 49}]},
+            {"entry": "ui/index.html", "pages": [{"id": "p1", "label": "P", "icon": "custom-icon"}]},
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "size": "third"}]},
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": True}]},
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": 159}]},
+            {"entry": "ui/index.html", "widgets": [{"id": "w1", "label": "W", "height": 481}]},
+            {"entry": "ui/index.html", "media_panel": {"label": "M", "media_types": ["source_group"]}},
+        ]
+        for bad_ui in schema_invalid_ui:
+            assert list(validator.iter_errors(_minimal_plugin(files=files, ui=bad_ui))), (
+                f"expected schema error for {bad_ui}"
             )
 
 
@@ -602,8 +818,22 @@ def test_schema_constants_match_host_plugin_manifest() -> None:
                 "SETTING_TYPES",
                 "ARCHIVE_FORMATS",
                 "UI_KEYS",
+                "UI_MEDIA_PANEL_KEYS",
+                "UI_SETTINGS_PANEL_KEYS",
+                "UI_PAGE_KEYS",
+                "UI_WIDGET_KEYS",
                 "UI_MEDIA_TYPES",
                 "MEDIA_PANEL_TYPES",
+                "UI_SLOT_ID_RE",
+                "UI_RESERVED_SLOT_IDS",
+                "UI_SLOT_LABEL_MAX",
+                "UI_MAX_PAGES",
+                "UI_MAX_WIDGETS",
+                "UI_ICON_ALLOWLIST",
+                "UI_WIDGET_SIZES",
+                "UI_WIDGET_HEIGHT_MIN",
+                "UI_WIDGET_HEIGHT_MAX",
+                "UI_WIDGET_HEIGHT_DEFAULT",
             }:
                 ns[name] = eval(
                     compile(ast.Expression(node.value), "<host>", "eval"),
@@ -620,6 +850,34 @@ def test_schema_constants_match_host_plugin_manifest() -> None:
     assert UI_KEYS == ns["UI_KEYS"]
     host_media_types = ns.get("MEDIA_PANEL_TYPES", ns.get("UI_MEDIA_TYPES"))
     assert UI_MEDIA_TYPES == host_media_types
+    if "UI_MEDIA_PANEL_KEYS" in ns:
+        assert UI_MEDIA_PANEL_KEYS == ns["UI_MEDIA_PANEL_KEYS"]
+    if "UI_SETTINGS_PANEL_KEYS" in ns:
+        assert UI_SETTINGS_PANEL_KEYS == ns["UI_SETTINGS_PANEL_KEYS"]
+    if "UI_PAGE_KEYS" in ns:
+        assert UI_PAGE_KEYS == ns["UI_PAGE_KEYS"]
+    if "UI_WIDGET_KEYS" in ns:
+        assert UI_WIDGET_KEYS == ns["UI_WIDGET_KEYS"]
+    if "UI_SLOT_ID_RE" in ns:
+        assert UI_SLOT_ID_RE.pattern == ns["UI_SLOT_ID_RE"].pattern
+    if "UI_RESERVED_SLOT_IDS" in ns:
+        assert RESERVED_OPTION_SLOTS == ns["UI_RESERVED_SLOT_IDS"]
+    if "UI_SLOT_LABEL_MAX" in ns:
+        assert UI_SLOT_LABEL_MAX == ns["UI_SLOT_LABEL_MAX"]
+    if "UI_MAX_PAGES" in ns:
+        assert UI_MAX_PAGES == ns["UI_MAX_PAGES"]
+    if "UI_MAX_WIDGETS" in ns:
+        assert UI_MAX_WIDGETS == ns["UI_MAX_WIDGETS"]
+    if "UI_ICON_ALLOWLIST" in ns:
+        assert UI_ICON_ALLOWLIST == ns["UI_ICON_ALLOWLIST"]
+    if "UI_WIDGET_SIZES" in ns:
+        assert UI_WIDGET_SIZES == ns["UI_WIDGET_SIZES"]
+    if "UI_WIDGET_HEIGHT_MIN" in ns:
+        assert UI_WIDGET_HEIGHT_MIN == ns["UI_WIDGET_HEIGHT_MIN"]
+    if "UI_WIDGET_HEIGHT_MAX" in ns:
+        assert UI_WIDGET_HEIGHT_MAX == ns["UI_WIDGET_HEIGHT_MAX"]
+    if "UI_WIDGET_HEIGHT_DEFAULT" in ns:
+        assert UI_WIDGET_HEIGHT_DEFAULT == ns["UI_WIDGET_HEIGHT_DEFAULT"]
 
 
 # --------------------------------------------------------------------------- CLI tests
@@ -2146,6 +2404,36 @@ function makeEnv() {
   assert.notStrictEqual(p7after, p7to);
   env7.dispatch({ type: "bazarr:plugin-init", protocolVersion: 1, pluginId: "after_to", panelKind: "settings" });
   (await p7after).destroy();
+
+  // 8. normalizeInit preserves all 4 panelKind values (defaulting unknown to "settings") and normalizes panelId.
+  const kindCases = [
+    ["settings", "settings"],
+    ["media", "media"],
+    ["page", "page"],
+    ["dashboard_widget", "dashboard_widget"],
+    ["sidebar", "settings"],
+    [undefined, "settings"],
+  ];
+  for (const [rawKind, expectedKind] of kindCases) {
+    const env8 = makeEnv();
+    const p8 = env8.sandbox.BazarrPluginUI.connect({ timeoutMs: 2000 });
+    env8.dispatch({ type: "bazarr:plugin-init", protocolVersion: 1, pluginId: "slots", panelKind: rawKind, panelId: "overview" });
+    const b8 = await p8;
+    assert.equal(b8.panelKind, expectedKind);
+    assert.equal(b8.init.panelKind, expectedKind);
+    assert.equal(b8.panelId, "overview");
+    assert.equal(b8.init.panelId, "overview");
+    b8.destroy();
+  }
+  for (const [rawId, expectedId] of [["summary", "summary"], ["", null], [null, null], [42, null], [undefined, null]]) {
+    const env8id = makeEnv();
+    const p8id = env8id.sandbox.BazarrPluginUI.connect({ timeoutMs: 2000 });
+    env8id.dispatch({ type: "bazarr:plugin-init", protocolVersion: 1, pluginId: "slots", panelKind: "dashboard_widget", panelId: rawId });
+    const b8id = await p8id;
+    assert.equal(b8id.panelId, expectedId);
+    assert.equal(b8id.init.panelId, expectedId);
+    b8id.destroy();
+  }
   console.log("bridge-ok");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -2345,6 +2633,7 @@ def test_publish_workflow_and_docs_hygiene() -> None:
 
     checked_paths = [
         REPO_ROOT / "README.md",
+        REPO_ROOT / "CHANGELOG.md",
         REPO_ROOT / "docs" / "BUILDING_PLUGINS.md",
         REPO_ROOT / "docs" / "UI_BRIDGE.md",
         REPO_ROOT / "docs" / "PUBLISHING.md",
@@ -2378,3 +2667,770 @@ def test_docs_hygiene_honors_forbidden_terms_env(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("BAZARR_SDK_FORBIDDEN_TERMS", "BazarrPluginUI")
     with pytest.raises(AssertionError, match="forbidden term"):
         test_publish_workflow_and_docs_hygiene()
+
+
+# --------------------------------------------------------------------------- authenticated CLI dev loop tests
+
+
+class _MockAuthBazarrState:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        mode: str = "form",
+        username: str = "admin",
+        password: str = "s3cr3t-pass",
+        include_auth_type_in_403: bool = True,
+        settings_username: str | None = None,
+        settings_status: int = 200,
+    ) -> None:
+        self.api_key = api_key
+        self.mode = mode
+        self.expected_username = username
+        self.expected_password = password
+        self.include_auth_type_in_403 = include_auth_type_in_403
+        self.settings_username = settings_username
+        self.settings_status = settings_status
+        self.session_cookie_name = "session"
+        self.session_cookie_value = "sess-cookie-token-xyz"
+        self.confirmed_cookie_value = "sess-cookie-confirmed-xyz"
+        self.cookie_secure = False
+        self.omit_cookie = False
+        self.login_fail_status: int | None = None
+        self.confirm_fail_status: int | None = None
+        self.retry_after: str | None = None
+        self.echo_secrets_in_error = False
+        self.always_403_confirm = False
+        self.logged_in_tokens: set[str] = set()
+        self.confirmed_tokens: set[str] = set()
+        self.last_digest = ""
+        self.next_job_id = 500
+        self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
+        self.account_actions: list[str] = []
+        self.login_calls = 0
+        self.confirm_calls = 0
+        self.settings_calls = 0
+        self.consent_calls = 0
+        self.install_calls = 0
+        self.job_calls = 0
+        self.received_passwords: list[str] = []
+
+
+def _start_mock_auth_bazarr(state: _MockAuthBazarrState) -> tuple[socketserver.TCPServer, threading.Thread, str]:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _headers_lower(self) -> dict[str, str]:
+            return {k.lower(): v for k, v in self.headers.items()}
+
+        def _cookie_token(self) -> str | None:
+            raw = self.headers.get("Cookie") or ""
+            for part in raw.split(";"):
+                name, sep, val = part.strip().partition("=")
+                if sep and name == state.session_cookie_name:
+                    return val
+            return None
+
+        def _send(
+            self,
+            status: int,
+            payload: Any = None,
+            *,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
+            raw = b"" if payload is None else json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            if payload is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            for k, v in extra_headers or ():
+                self.send_header(k, v)
+            self.end_headers()
+            if raw:
+                self.wfile.write(raw)
+
+        def _cookie_header(self, value: str) -> list[tuple[str, str]]:
+            if state.omit_cookie:
+                return []
+            cookie = f"{state.session_cookie_name}={value}; HttpOnly; Path=/; SameSite=Lax"
+            if state.cookie_secure:
+                cookie += "; Secure"
+            return [("Set-Cookie", cookie)]
+
+        def _error_payload(self, msg: str) -> dict[str, Any]:
+            if state.echo_secrets_in_error:
+                pw = state.expected_password
+                msg = (
+                    f"{msg} raw={pw} qp={quote_plus(pw)} q={quote(pw, safe='')} "
+                    f"auth={self.headers.get('Authorization', '')} "
+                    f"cookie={self.headers.get('Cookie', '')} "
+                    f"key={self.headers.get('X-API-KEY', '')}"
+                )
+            return {"error": msg}
+
+        def _check_basic(self) -> bool:
+            hdr = self.headers.get("Authorization") or ""
+            if not hdr.startswith("Basic "):
+                return False
+            try:
+                decoded = base64.b64decode(hdr[6:].strip()).decode("utf-8")
+            except Exception:
+                return False
+            return decoded == f"{state.expected_username}:{state.expected_password}"
+
+        def _check_api_key(self) -> bool:
+            if self.headers.get("X-API-KEY") != state.api_key:
+                self._send(401, {"error": "bad api key"})
+                return False
+            return True
+
+        def _record(self, method: str, path: str, body: bytes) -> None:
+            state.requests.append((method, path, self._headers_lower(), body))
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length)
+            self._record("POST", path, body)
+
+            if path == "/api/system/account":
+                form = parse_qs(body.decode("utf-8"), keep_blank_values=True)
+                action = (form.get("action") or [""])[0]
+                state.account_actions.append(action)
+                if action != "login":
+                    self._send(400, {"error": f"unexpected action {action}"})
+                    return
+                state.login_calls += 1
+                user = (form.get("username") or [""])[0]
+                pw = (form.get("password") or [""])[0]
+                state.received_passwords.append(pw)
+                if state.login_fail_status is not None:
+                    hdrs = [("Retry-After", state.retry_after)] if state.retry_after else []
+                    self._send(state.login_fail_status, self._error_payload("login rejected"), extra_headers=hdrs)
+                    return
+                if user != state.expected_username or pw != state.expected_password:
+                    self._send(401, self._error_payload("invalid credentials"))
+                    return
+                token = state.session_cookie_value
+                state.logged_in_tokens.add(token)
+                self._send(204, None, extra_headers=self._cookie_header(token))
+                return
+
+            if not self._check_api_key():
+                return
+
+            if path == "/api/system/account/confirm":
+                state.confirm_calls += 1
+                form = parse_qs(body.decode("utf-8"), keep_blank_values=True)
+                user = (form.get("username") or [state.expected_username])[0]
+                pw = (form.get("password") or [""])[0]
+                state.received_passwords.append(pw)
+                if state.confirm_fail_status is not None:
+                    hdrs = [("Retry-After", state.retry_after)] if state.retry_after else []
+                    self._send(state.confirm_fail_status, self._error_payload("confirm rejected"), extra_headers=hdrs)
+                    return
+                if state.mode == "form":
+                    tok = self._cookie_token()
+                    if tok not in state.logged_in_tokens:
+                        self._send(401, self._error_payload("not signed in"))
+                        return
+                elif state.mode == "basic":
+                    if not self._check_basic():
+                        self._send(403, self._error_payload("basic auth required"))
+                        return
+                if user != state.expected_username or pw != state.expected_password:
+                    self._send(403, self._error_payload("wrong password"))
+                    return
+                confirmed_tok = state.confirmed_cookie_value
+                if state.mode == "form":
+                    state.logged_in_tokens.add(confirmed_tok)
+                state.confirmed_tokens.add(confirmed_tok)
+                self._send(204, None, extra_headers=self._cookie_header(confirmed_tok))
+                return
+
+            ctype = self.headers.get("Content-Type") or ""
+            fields, files = _parse_multipart(ctype, body)
+
+            if path == "/api/plugins/installations/local/consent":
+                state.consent_calls += 1
+                digest = "sha256:" + hashlib.sha256(files["package"][1]).hexdigest()
+                state.last_digest = digest
+                self._send(
+                    200,
+                    {
+                        "plugin": {"id": "demo_ext", "name": "Demo Ext", "version": "0.1.0", "kind": "extension"},
+                        "permissions": [],
+                        "external_requirements": [],
+                        "destinations": [],
+                        "digest": digest,
+                    },
+                )
+                return
+
+            if path == "/api/plugins/installations/local":
+                state.install_calls += 1
+                needs_confirm = False
+                if state.mode == "form":
+                    tok = self._cookie_token()
+                    needs_confirm = state.always_403_confirm or tok not in state.confirmed_tokens
+                elif state.mode == "basic":
+                    tok = self._cookie_token()
+                    needs_confirm = (
+                        state.always_403_confirm or not self._check_basic() or tok not in state.confirmed_tokens
+                    )
+                if needs_confirm:
+                    payload: dict[str, Any] = {"code": "confirm_password", "message": "Password confirmation required."}
+                    if state.include_auth_type_in_403 and state.mode in ("form", "basic"):
+                        payload["auth_type"] = state.mode
+                    self._send(403, payload)
+                    return
+                if fields.get("consent") != state.last_digest:
+                    self._send(409, {"error": "consent changed"})
+                    return
+                state.next_job_id += 1
+                self._send(202, {"job_id": state.next_job_id})
+                return
+
+            self._send(404, {"error": "not found"})
+
+        def do_GET(self) -> None:
+            parsed = urlsplit(self.path)
+            self._record("GET", parsed.path, b"")
+            if not self._check_api_key():
+                return
+            if parsed.path == "/api/system/settings":
+                state.settings_calls += 1
+                if state.settings_status != 200:
+                    self._send(state.settings_status, {"error": "settings unavailable"})
+                    return
+                auth_obj: dict[str, Any] = {"type": None if state.mode == "none" else state.mode}
+                if state.settings_username is not None:
+                    auth_obj["username"] = state.settings_username
+                self._send(200, {"auth": auth_obj})
+                return
+            if parsed.path == "/api/system/jobs":
+                state.job_calls += 1
+                jid = int(parse_qs(parsed.query)["id"][0])
+                self._send(200, {"data": [{"job_id": jid, "status": "completed", "error": None}]})
+                return
+            self._send(404, {"error": "not found"})
+
+    class ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    server = ThreadingServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"http://127.0.0.1:{port}"
+
+
+def _stop_server(server: socketserver.TCPServer, thread: threading.Thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
+def _clear_auth_env(monkeypatch: pytest.MonkeyPatch, api_key: str) -> None:
+    monkeypatch.setenv("BAZARR_API_KEY", api_key)
+    monkeypatch.delenv("BAZARR_USERNAME", raising=False)
+    monkeypatch.delenv("BAZARR_PASSWORD", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+
+def test_cli_auth_form_login_confirm_retry_and_settings_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "form_ext"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-form-1"
+    _clear_auth_env(monkeypatch, api_key)
+
+    # Login disabled: zero extra auth or settings requests.
+    none_state = _MockAuthBazarrState(api_key, mode="none")
+    srv0, th0, url0 = _start_mock_auth_bazarr(none_state)
+    try:
+        assert cli.main(["install", str(pdir), "--url", url0, "--yes", "--replace"]) == 0
+        assert none_state.settings_calls == 0
+        assert none_state.login_calls == 0
+        assert none_state.confirm_calls == 0
+        assert none_state.install_calls == 1
+        assert "logout" not in none_state.account_actions
+    finally:
+        _stop_server(srv0, th0)
+
+    # Form mode with 403 omitting auth_type and username coming from GET /api/system/settings.
+    pw = "  p@ss word  "
+    pw_file = tmp_path / "pw.txt"
+    pw_file.write_text(f"{pw}\r\n", encoding="utf-8")
+    state = _MockAuthBazarrState(
+        api_key,
+        mode="form",
+        username="admin_cfg",
+        password=pw,
+        include_auth_type_in_403=False,
+        settings_username="admin_cfg",
+    )
+    srv, th, url = _start_mock_auth_bazarr(state)
+    try:
+        rc = cli.main(["install", str(pdir), "--url", url, "--yes", "--replace", "--password-file", str(pw_file)])
+        assert rc == 0, capsys.readouterr().err
+        assert state.settings_calls == 1
+        assert state.login_calls == 1
+        assert state.confirm_calls == 1
+        assert state.install_calls == 2
+        assert state.received_passwords == [pw, pw]
+        assert "logout" not in state.account_actions
+        assert not any("authorization" in hdrs for _, _, hdrs, _ in state.requests)
+        out = capsys.readouterr()
+        assert pw not in out.out and pw not in out.err
+    finally:
+        _stop_server(srv, th)
+
+
+def test_cli_auth_form_dev_reconfirm_and_401_relogin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "dev_form"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-dev-form"
+    _clear_auth_env(monkeypatch, api_key)
+    state = _MockAuthBazarrState(api_key, mode="form", username="alice", password="pw-dev-1")
+    srv, th, url = _start_mock_auth_bazarr(state)
+    poll_idx = 0
+
+    def fake_sleep(_seconds: float) -> None:
+        nonlocal poll_idx
+        poll_idx += 1
+        py_file = pdir / "dev_form.py"
+        if poll_idx == 1:
+            # Simulate 600s password-confirmation expiry while session stays logged in.
+            state.confirmed_tokens.clear()
+            py_file.write_text(py_file.read_text(encoding="utf-8") + "\n# edit 1\n", encoding="utf-8")
+        elif poll_idx == 2:
+            # Simulate full session expiry forcing 401 -> action=login -> /confirm.
+            state.logged_in_tokens.clear()
+            state.confirmed_tokens.clear()
+            py_file.write_text(py_file.read_text(encoding="utf-8") + "\n# edit 2\n", encoding="utf-8")
+
+    try:
+        rc = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            interval=0.05,
+            max_polls=2,
+            sleep_fn=fake_sleep,
+            poll_interval=0.01,
+            username="alice",
+            password="pw-dev-1",
+        )
+        assert rc == 0, capsys.readouterr().err
+        # Deploy 1: login+confirm; Deploy 2: confirm only; Deploy 3: confirm(401)+login+confirm.
+        assert state.login_calls == 2
+        assert state.confirm_calls == 4
+        assert state.install_calls == 6
+        assert state.settings_calls == 0
+        assert "logout" not in state.account_actions
+    finally:
+        _stop_server(srv, th)
+
+
+def test_cli_auth_basic_confirm_retry_and_header_scoping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "dev_basic"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-basic-1"
+    _clear_auth_env(monkeypatch, api_key)
+    state = _MockAuthBazarrState(
+        api_key,
+        mode="basic",
+        username="bob",
+        password="basic-pw-1",
+        include_auth_type_in_403=True,
+        settings_username="bob",
+    )
+    srv, th, url = _start_mock_auth_bazarr(state)
+    expected_basic = "Basic " + base64.b64encode(b"bob:basic-pw-1").decode("ascii")
+    poll_idx = 0
+
+    def fake_sleep(_seconds: float) -> None:
+        nonlocal poll_idx
+        poll_idx += 1
+        if poll_idx == 1:
+            state.confirmed_tokens.clear()
+            py_file = pdir / "dev_basic.py"
+            py_file.write_text(py_file.read_text(encoding="utf-8") + "\n# edit\n", encoding="utf-8")
+
+    try:
+        rc = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            interval=0.05,
+            max_polls=1,
+            sleep_fn=fake_sleep,
+            poll_interval=0.01,
+            password="basic-pw-1",
+        )
+        assert rc == 0, capsys.readouterr().err
+        assert state.login_calls == 0
+        assert state.confirm_calls == 2
+        assert state.settings_calls == 1
+        assert "logout" not in state.account_actions
+
+        allowed_paths = {"/api/system/account/confirm", "/api/plugins/installations/local"}
+        for method, path, hdrs, _ in state.requests:
+            if "authorization" in hdrs:
+                assert path in allowed_paths, f"Authorization leaked to {method} {path}"
+                assert hdrs["authorization"] == expected_basic
+        # First consent, settings, and jobs must never carry Authorization.
+        assert all(
+            "authorization" not in hdrs
+            for _, p, hdrs, _ in state.requests
+            if p == "/api/plugins/installations/local/consent"
+        )
+        assert all("authorization" not in hdrs for _, p, hdrs, _ in state.requests if p == "/api/system/settings")
+        assert all("authorization" not in hdrs for _, p, hdrs, _ in state.requests if p == "/api/system/jobs")
+        # Every /confirm call must carry Authorization: Basic.
+        assert all(
+            hdrs.get("authorization") == expected_basic
+            for _, p, hdrs, _ in state.requests
+            if p == "/api/system/account/confirm"
+        )
+    finally:
+        _stop_server(srv, th)
+
+
+@pytest.mark.parametrize(
+    ("case", "login_status", "confirm_status", "retry_after", "always_403"),
+    [
+        ("login_403", 403, None, None, False),
+        ("confirm_429", None, 429, "300", False),
+        ("second_confirm_403", None, None, None, True),
+    ],
+)
+def test_cli_auth_fatal_errors_clear_password_and_do_not_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    login_status: int | None,
+    confirm_status: int | None,
+    retry_after: str | None,
+    always_403: bool,
+) -> None:
+    pdir = tmp_path / f"fatal_{case}"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-fatal-1"
+    _clear_auth_env(monkeypatch, api_key)
+    state = _MockAuthBazarrState(api_key, mode="form", username="alice", password="pw-fatal")
+    state.login_fail_status = login_status
+    state.confirm_fail_status = confirm_status
+    state.retry_after = retry_after
+    state.always_403_confirm = always_403
+    srv, th, url = _start_mock_auth_bazarr(state)
+    session = cli._AuthSession(url, api_key=api_key, username="alice", password="pw-fatal")
+
+    def _must_not_sleep(_seconds: float) -> None:
+        raise AssertionError(f"fatal auth failure {case} must not sleep/retry")
+
+    try:
+        rc = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            max_polls=5,
+            sleep_fn=_must_not_sleep,
+            auth_session=session,
+        )
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert session.password is None
+        assert session.basic_header is None
+        assert "pw-fatal" not in err
+        assert "logout" not in state.account_actions
+        if confirm_status == 429:
+            assert "429" in err and "300" in err
+        if always_403:
+            assert state.install_calls == 2
+            assert state.login_calls == 1
+            assert state.confirm_calls == 1
+    finally:
+        session.clear()
+        _stop_server(srv, th)
+
+
+@pytest.mark.parametrize(
+    ("mode", "cookie_secure", "omit_cookie"),
+    [
+        ("form", True, False),
+        ("basic", True, False),
+        ("form", False, True),
+    ],
+)
+def test_cli_auth_secure_cookie_over_http_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    cookie_secure: bool,
+    omit_cookie: bool,
+) -> None:
+    pdir = tmp_path / f"sec_{mode}_{cookie_secure}_{omit_cookie}"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-sec-cookie"
+    _clear_auth_env(monkeypatch, api_key)
+    state = _MockAuthBazarrState(api_key, mode=mode, username="alice", password="pw-sec")
+    state.cookie_secure = cookie_secure
+    state.omit_cookie = omit_cookie
+    srv, th, url = _start_mock_auth_bazarr(state)
+    session = cli._AuthSession(url, api_key=api_key, username="alice", password="pw-sec")
+    try:
+        rc = cli.watch_and_install(
+            pdir,
+            url=url,
+            api_key=api_key,
+            yes=True,
+            max_polls=2,
+            sleep_fn=lambda _s: (_ for _ in ()).throw(AssertionError("must not retry")),
+            auth_session=session,
+        )
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "https://" in err
+        assert "auth.cookie_secure" in err
+        assert "auto" in err
+        assert session.password is None
+        assert "logout" not in state.account_actions
+    finally:
+        session.clear()
+        _stop_server(srv, th)
+
+
+def test_cli_auth_non_loopback_http_refusal_and_allow_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "remote_ext"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-remote-1"
+    _clear_auth_env(monkeypatch, api_key)
+    state = _MockAuthBazarrState(api_key, mode="form", username="alice", password="pw-remote")
+    srv, th, local_url = _start_mock_auth_bazarr(state)
+    remote_url = "http://192.0.2.10:6767"
+    real_build_opener = cli._build_opener
+
+    class _RewriteOpener:
+        def __init__(self, inner: urllib.request.OpenerDirector) -> None:
+            self._inner = inner
+
+        def open(self, req: urllib.request.Request, timeout: float = 30.0) -> Any:
+            rewritten = req.full_url.replace(remote_url, local_url, 1)
+            new_req = urllib.request.Request(
+                rewritten, data=req.data, headers=dict(req.header_items()), method=req.get_method()
+            )
+            for k, v in req.unredirected_hdrs.items():
+                new_req.add_unredirected_header(k, v)
+            return self._inner.open(new_req, timeout=timeout)
+
+    monkeypatch.setattr(
+        cli,
+        "_build_opener",
+        lambda url, *, cookie_jar=None: _RewriteOpener(real_build_opener(local_url, cookie_jar=cookie_jar)),
+    )
+    try:
+        # Refused without --allow-insecure-password.
+        rc_refuse = cli.watch_and_install(
+            pdir,
+            url=remote_url,
+            api_key=api_key,
+            yes=True,
+            max_polls=2,
+            sleep_fn=lambda _s: (_ for _ in ()).throw(AssertionError("must not retry")),
+            username="alice",
+            password="pw-remote",
+        )
+        assert rc_refuse == 1
+        err = capsys.readouterr().err
+        assert "--allow-insecure-password" in err
+        assert state.login_calls == 0
+        assert state.confirm_calls == 0
+
+        # Allowed with --allow-insecure-password.
+        rc_ok = cli.watch_and_install(
+            pdir,
+            url=remote_url,
+            api_key=api_key,
+            yes=True,
+            max_polls=0,
+            poll_interval=0.01,
+            username="alice",
+            password="pw-remote",
+            allow_insecure_password=True,
+        )
+        assert rc_ok == 0, capsys.readouterr().err
+        assert state.login_calls == 1
+        assert state.confirm_calls == 1
+        assert "logout" not in state.account_actions
+    finally:
+        _stop_server(srv, th)
+
+
+def test_cli_auth_flags_validation_stdin_and_password_file_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdir = tmp_path / "flags_ext"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-flags-1"
+    _clear_auth_env(monkeypatch, api_key)
+
+    # No raw --password CLI flag; --password-file and --password-stdin mutually exclusive.
+    for sub in ("install", "dev"):
+        with pytest.raises(SystemExit) as exc_raw:
+            cli.main([sub, str(pdir), "--url", "http://127.0.0.1:6767", "--password", "nope"])
+        assert exc_raw.value.code == 2
+        with pytest.raises(SystemExit) as exc_mux:
+            cli.main([sub, str(pdir), "--url", "http://127.0.0.1:6767", "--password-file", "a", "--password-stdin"])
+        assert exc_mux.value.code == 2
+    capsys.readouterr()
+
+    # --password-stdin cannot be combined with --api-key-stdin and requires --yes.
+    assert (
+        cli.main(
+            ["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--api-key-stdin", "--password-stdin"]
+        )
+        == 1
+    )
+    assert "--api-key-stdin" in capsys.readouterr().err
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--password-stdin"]) == 1
+    assert "--yes" in capsys.readouterr().err
+
+    # Empty stdin password, empty --username, empty --password-file.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\r\n"))
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--password-stdin"]) == 1
+    empty_pw_err = capsys.readouterr().err.lower()
+    assert "empty" in empty_pw_err or "no password" in empty_pw_err
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--username", "   "]) == 1
+    assert "--username" in capsys.readouterr().err
+    assert cli.main(["install", str(pdir), "--url", "http://127.0.0.1:6767", "--yes", "--password-file", "  "]) == 1
+    assert "--password-file" in capsys.readouterr().err
+
+    # ':' in Basic username rejected fatally with no /confirm request.
+    basic_state = _MockAuthBazarrState(api_key, mode="basic", username="bad:user", password="pw")
+    bsrv, bth, burl = _start_mock_auth_bazarr(basic_state)
+    try:
+        assert cli.main(["install", str(pdir), "--url", burl, "--yes", "--username", "bad:user"]) == 1
+        assert "':'" in capsys.readouterr().err
+        assert basic_state.confirm_calls == 0
+    finally:
+        _stop_server(bsrv, bth)
+
+    # --password-stdin strips ONLY trailing CR/LF (preserves surrounding spaces).
+    spaced_pw = "  keep spaces  "
+    form_state = _MockAuthBazarrState(api_key, mode="form", username="alice", password=spaced_pw)
+    fsrv, fth, furl = _start_mock_auth_bazarr(form_state)
+    try:
+        monkeypatch.setenv("BAZARR_USERNAME", "alice")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(f"{spaced_pw}\r\n"))
+        assert cli.main(["install", str(pdir), "--url", furl, "--yes", "--password-stdin"]) == 0
+        assert form_state.received_passwords == [spaced_pw, spaced_pw]
+
+        # Non-TTY with no password source lists all password mechanisms.
+        form_state.confirmed_tokens.clear()
+        form_state.logged_in_tokens.clear()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+        assert cli.main(["install", str(pdir), "--url", furl, "--yes"]) == 1
+        guidance = capsys.readouterr().err
+        assert "--password-file" in guidance
+        assert "--password-stdin" in guidance
+        assert "BAZARR_PASSWORD" in guidance
+
+        # --password-file is re-read on refresh when confirmation expires.
+        pw_file = tmp_path / "rotating.pw"
+        pw_file.write_text("  pw-one \n", encoding="utf-8")
+        form_state.expected_password = "  pw-one "
+        form_state.received_passwords.clear()
+        form_state.logged_in_tokens.clear()
+        form_state.confirmed_tokens.clear()
+
+        def rotate_sleep(_seconds: float) -> None:
+            pw_file.write_text(" pw-two  \r\n", encoding="utf-8")
+            form_state.expected_password = " pw-two  "
+            form_state.confirmed_tokens.clear()
+            py_file = pdir / "flags_ext.py"
+            py_file.write_text(py_file.read_text(encoding="utf-8") + "\n# rot\n", encoding="utf-8")
+
+        rc_rot = cli.watch_and_install(
+            pdir,
+            url=furl,
+            api_key=api_key,
+            yes=True,
+            max_polls=1,
+            sleep_fn=rotate_sleep,
+            poll_interval=0.01,
+            username="alice",
+            password_file=str(pw_file),
+        )
+        assert rc_rot == 0, capsys.readouterr().err
+        assert "  pw-one " in form_state.received_passwords
+        assert " pw-two  " in form_state.received_passwords
+        assert "logout" not in form_state.account_actions
+    finally:
+        _stop_server(fsrv, fth)
+
+
+@pytest.mark.parametrize("mode", ["form", "basic"])
+def test_cli_auth_secret_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    pdir = tmp_path / f"redact_{mode}"
+    assert cli.main(["init", str(pdir), "--kind", "extension"]) == 0
+    capsys.readouterr()
+
+    api_key = "api-redact-secret-77"
+    password = "  p@ss&word +1/2  "
+    basic_b64 = base64.b64encode(f"alice:{password}".encode("utf-8")).decode("ascii")
+    _clear_auth_env(monkeypatch, api_key)
+    monkeypatch.setenv("BAZARR_USERNAME", "alice")
+    monkeypatch.setenv("BAZARR_PASSWORD", password)
+    state = _MockAuthBazarrState(api_key, mode=mode, username="alice", password=password)
+    state.confirm_fail_status = 403
+    state.echo_secrets_in_error = True
+    srv, th, url = _start_mock_auth_bazarr(state)
+    try:
+        rc = cli.main(["install", str(pdir), "--url", url, "--yes"])
+        assert rc == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "[REDACTED]" in captured.err
+        for secret_token in (
+            api_key,
+            password,
+            quote_plus(password),
+            quote(password, safe=""),
+            basic_b64,
+            state.session_cookie_value,
+        ):
+            assert secret_token not in combined, f"secret leaked in {mode} mode: {secret_token!r}"
+        assert "logout" not in state.account_actions
+    finally:
+        _stop_server(srv, th)

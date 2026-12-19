@@ -5,8 +5,9 @@ schema-2 plugin under `ui/`. Every panel runs inside a locked-down sandboxed
 iframe and talks to Bazarr+ strictly over `window.postMessage`.
 
 Core Bazarr+ stays plugin-agnostic: it exposes generic mount points for a
-plugin's settings panel and media detail panels, serves static manifest-pinned
-files under `ui/`, and forwards validated RPC messages to the plugin worker.
+plugin's settings panel, media detail and row panels, top-level sidebar pages,
+and Discover dashboard widgets, serves static manifest-pinned files under `ui/`,
+and forwards validated RPC messages to the plugin worker.
 
 ## Manifest Declaration
 
@@ -25,16 +26,38 @@ Declare `ui` in `plugin.json` and include every file under `ui/` in `files`
     "media_panel": {
       "label": "My Plugin",
       "icon": "puzzle",
-      "media_types": ["movie", "series"]
-    }
+      "media_types": ["movie", "series", "episode", "sports_event"]
+    },
+    "pages": [
+      {
+        "id": "overview",
+        "label": "Overview",
+        "entry": "ui/page.html",
+        "icon": "activity",
+        "full_bleed": false
+      }
+    ],
+    "widgets": [
+      {
+        "id": "summary",
+        "label": "Summary",
+        "size": "half",
+        "height": 240
+      }
+    ]
   }
 }
 ```
 
 Rules enforced by the host and `bazarr-plugin validate`:
 
-- `ui.entry` is required, must be a relative POSIX path under `ui/`, must end
-  with `.html`, and must appear in `files`.
+- `ui.entry` is optional at the top level, except when `ui.media_panel` is
+  declared, when `ui.settings_panel` or any `ui.pages` or `ui.widgets` item
+  omits `entry`, or when `ui` is empty. When present, it must be a relative
+  POSIX path under `ui/`, must end with `.html`, and must appear in `files`.
+  A `settings_panel`-only manifest (or a manifest with only `pages` or
+  `widgets`) may omit `ui.entry` when every declared slot provides its own
+  `entry`.
 - `ui.settings_panel` is optional. Allowed keys:
   - `entry` (optional `.html` path under `ui/`; defaults to `ui.entry`).
   - `label` (optional non-empty string, up to 80 characters).
@@ -45,11 +68,39 @@ Rules enforced by the host and `bazarr-plugin validate`:
   - `label` (required non-empty string, up to 80 characters).
   - `icon` (optional lowercase icon identifier matching
     `^[a-z][a-z0-9_-]{0,31}$`; defaults to `"puzzle"`).
-  - `media_types` (required non-empty unique list drawn from the four mounted
-    detail-page types: `movie`, `series`, `source`, and `sports`). `sports` is
-    currently mounted on the league view with `entity: "league"`. `episode` and
-    `source_group` have no mounted detail page and are not accepted for
+  - `media_types` (required non-empty unique list drawn from the six mounted
+    types: `movie`, `series`, `episode`, `source`, `sports`, and
+    `sports_event`). `sports` mounts on the league view with
+    `entity: "league"`. `sports_event` mounts on the event row modal and is
+    delivered with canonical `target.media_type = "sports"` and
+    `target.entity = "event"`. `episode` mounts on episode row modals.
+    `source_group` has no mounted panel and is not accepted for
     `ui.media_panel`.
+- `ui.pages` is optional (1 to 2 objects). Each entry registers a top-level
+  sidebar page under the `Plugins` group at `/plugins/<plugin_id>/<id>`.
+  Allowed keys:
+  - `id` (required unique slug across `ui.pages` matching
+    `^[a-z][a-z0-9_-]{0,31}$`, excluding `constructor`, `__proto__`, and
+    `prototype`).
+  - `label` (required non-empty string, 1 to 48 characters after trimming).
+  - `entry` (optional `.html` path under `ui/` declared in `files`; defaults to
+    `ui.entry`). Multiple slots may share one HTML file and branch on
+    `bridge.panelKind` and `bridge.panelId`.
+  - `icon` (optional string from the 16-icon allowlist: `activity`, `bolt`,
+    `chart`, `clock`, `file`, `film`, `folder`, `globe`, `list`, `plug`,
+    `puzzle`, `search`, `sliders`, `table`, `tv`, `wrench`; defaults to
+    `"puzzle"`).
+  - `full_bleed` (optional boolean, default `false`).
+- `ui.widgets` is optional (1 to 2 objects). Each entry renders a dashboard
+  widget inside the Discover `Plugins` section. Allowed keys:
+  - `id` (required unique slug across `ui.widgets` matching
+    `^[a-z][a-z0-9_-]{0,31}$`, excluding `constructor`, `__proto__`, and
+    `prototype`).
+  - `label` (required non-empty string, 1 to 48 characters after trimming).
+  - `entry` (optional `.html` path under `ui/` declared in `files`; defaults to
+    `ui.entry`).
+  - `size` (optional `"half"` or `"full"`; defaults to `"half"`).
+  - `height` (optional integer from `160` to `480` pixels; defaults to `240`).
 
 ### `settings_panel` and `settings_page`
 
@@ -65,10 +116,11 @@ is present, Bazarr+ mounts your iframe in place of the generated form.
 Bazarr+ exposes two authenticated JSON endpoints (and mounts matching panels on
 detail pages only when `panels` is non-empty):
 
-- `GET /api/plugins/media-panels?media_type=<type>`: accepts the four mounted
-  detail-page types `movie`, `series`, `source`, and `sports` (`sports` mounts
-  on the league view with `entity: "league"`), and returns `400` for other
-  values (including unmounted `episode` and `source_group`). Returns:
+- `GET /api/plugins/media-panels?media_type=<type>`: accepts the six mounted
+  types `movie`, `series`, `episode`, `source`, `sports` (league view with
+  `entity: "league"`), and `sports_event` (event row modal, canonical target
+  `media_type: "sports"` and `entity: "event"`), and returns `400` for other
+  values (including unmounted `source_group`). Returns:
 
   ```json
   {
@@ -95,17 +147,33 @@ detail pages only when `panels` is non-empty):
   }
   ```
 
-  For `sports` league detail pages, `target.entity` is set to `"league"` so
-  league and event IDs stay distinct. The host checks that the plugin is active,
-  enabled, and declares `ui.media_panel` matching `target.media_type`, resolves
-  and validates `target` on the server (no raw filesystem paths), and calls
-  `run_action` with `{"action", "target", "params", "config"}`. Returns
-  `{"data": result}` with HTTP `200`, or `{"error": "..."}` with the mapped
-  status code.
+  For `sports` league detail pages, `target.entity` is set to `"league"`. For
+  `sports_event` row modals, the host resolves and delivers the canonical target
+  `{"media_type": "sports", "entity": "event", ...}` so league and event IDs
+  stay distinct (matching plugins that declared `sports_event`). The host checks
+  that the plugin is active, enabled, and declares `ui.media_panel` matching
+  the target (including `episode` and `sports_event`), resolves and validates
+  `target` on the server (no raw filesystem paths), and calls `run_action` with
+  `{"action", "target", "params", "config"}`. Returns `{"data": result}` with
+  HTTP `200`, or `{"error": "..."}` with the mapped status code.
 
 The parent page always injects its own bound `target` when forwarding
 `bazarr:plugin-panel-action`. Any `target` property sent from inside the iframe
 is ignored so an iframe cannot target a different library item.
+
+### `pages` and `widgets` Routes
+
+Bazarr+ exposes two authenticated JSON endpoints for target-less custom slots:
+
+- `GET /api/plugins/ui-slots`: returns declared `pages` and `widgets` from
+  active, enabled plugins (along with their resolved `/api/plugins/<plugin_id>/ui/...`
+  URLs, labels, icons, sizes, and heights).
+- `POST /api/plugins/<plugin_id>/panel-action`: accepts
+  `{"panel_kind": "page", "panel_id": "<id>", "action": "<name>", "params": {}}`
+  (with `panel_kind` set to `"page"` or `"dashboard_widget"`) and rejects
+  `target` or any unknown key with HTTP `400`. The host verifies that the plugin
+  is active, enabled, and declares that exact `ui.pages` or `ui.widgets` slot
+  (`404` otherwise), then calls `run_action` without `target`.
 
 ## Sandbox and Content Security Policy
 
@@ -224,9 +292,10 @@ after it has resolved returns the exact same promise without sending a second
 `bridge` exposes read-only getters reflecting the latest state (updated after
 `save()`, theme changes, and host updates): `init`, `protocolVersion`,
 `hostVersion`, `sdkVersion`, `pluginId`, `name`, `kind`, `version`, `enabled`,
-`available`, `configured`, `reason`, `panelKind` (`"settings"` or `"media"`),
-`target`, `theme` (`{ colorScheme, tokens, vars }`), `config`,
-`secretsConfigured`, `trusted`, and `schema`.
+`available`, `configured`, `reason`, `panelKind` (`"settings"`, `"media"`,
+`"page"`, or `"dashboard_widget"`), `panelId` (`string` slot id for `"page"` and
+`"dashboard_widget"`, or `null` otherwise), `target`, `theme` (`{ colorScheme,
+tokens, vars }`), `config`, `secretsConfigured`, `trusted`, and `schema`.
 
 ### Bridge Methods
 
@@ -236,9 +305,9 @@ after it has resolved returns the exact same promise without sending a second
 | `test(config?)` | `Promise<object>` | Run the plugin's `test` action with `config` (defaults to current `bridge.config`). |
 | `callAction(action, params?, config?)` | `Promise<object>` | Invoke a manifest-declared `settings_page` action by id. |
 | `getOptions(field, values?)` | `Promise<unknown>` | Fetch dynamic choices for a `settings_page` field using draft `values`. |
-| `callPanelAction(action, params?)` | `Promise<object>` | Invoke a media-panel action against the host-bound `target`. |
+| `callPanelAction(action, params?)` | `Promise<object>` | Invoke a panel action (against the host-bound `target` on `"media"` panels, or target-less via `panel-action` on `"page"` and `"dashboard_widget"` panels). |
 | `toast(message, kind?, title?)` | `void` | Show a Bazarr+ notification (`"info"`, `"success"`, `"warning"`, or `"error"`). |
-| `setDirty(dirty)` | `void` | Mark the settings panel as having unsaved changes (triggers `beforeunload` warning; ignored on media panels). |
+| `setDirty(dirty)` | `void` | Mark the settings panel as having unsaved changes (triggers `beforeunload` warning; ignored on non-settings panels). |
 | `download(filename, content, mimeType?)` | `void` | Ask the host to download an export file (settings host sanitizes JSON downloads up to `16 MiB`). |
 | `onThemeChange(fn)` | `() => void` | Subscribe to theme updates; returns an unsubscribe callback. |
 | `onUpdate(fn)` | `() => void` | Subscribe to host state updates; returns an unsubscribe callback. |
@@ -296,7 +365,7 @@ Note on `bazarr:plugin-toast`: the bridge sets both `level` (read by Bazarr+
 
 | `type` | Payload fields |
 | --- | --- |
-| `bazarr:plugin-init` | `protocolVersion`, `hostVersion?`, `sdkVersion`, `pluginId`, `name`, `kind`, `version`, `enabled`, `available`, `configured`, `reason`, `panelKind`, `target?`, `theme`, `config`, `secretsConfigured`, `trusted`, `schema?`. The bridge also accepts `bazarr:plugin-ui-init` and guards against double initialization. |
+| `bazarr:plugin-init` | `protocolVersion`, `hostVersion?`, `sdkVersion`, `pluginId`, `name`, `kind`, `version`, `enabled`, `available`, `configured`, `reason`, `panelKind`, `panelId?`, `target?`, `theme`, `config`, `secretsConfigured`, `trusted`, `schema?`. The bridge also accepts `bazarr:plugin-ui-init` and guards against double initialization. |
 | `bazarr:plugin-theme` | `theme` (`{ colorScheme, tokens, vars }`). Also accepts `bazarr:plugin-ui-theme`. |
 | `bazarr:plugin-update` | Partial update of `config`, `secretsConfigured`, `target`, `enabled`, `available`, `configured`, `reason`, `trusted`, `version`, `schema`, or `theme`. Also accepts `bazarr:plugin-ui-update`. Supported by the bridge for forward compatibility; the Bazarr+ 2.8 host currently returns updated config in `save()` replies and remounts media panels when the target changes. |
 | `bazarr:plugin-rpc-result` | `id`, `ok` (boolean), `data` (on success), `error` (string or `null`), optional `code`. |

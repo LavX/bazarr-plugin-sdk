@@ -85,10 +85,18 @@ explicit ports against the target's effective port).
 
 > **Note on login-enabled hosts:** When form or basic login is enabled in
 > Bazarr+, `POST /api/plugins/installations/local` returns HTTP `403` with
-> `code: "confirm_password"` because an API key alone cannot satisfy recent
-> password confirmation. Both `install` and `dev` detect this and exit non-zero
-> with guidance to upload the packed `.zip` in the Plugin Hub web UI or target a
-> development instance without login enabled.
+> `code: "confirm_password"`. Both `install` and `dev` handle this reactively
+> using an in-memory `CookieJar` (no extra requests when login is disabled).
+> Supply `--username` (or `BAZARR_USERNAME`, `auth.username` from
+> `GET /api/system/settings`, or an interactive TTY) and a password via
+> `--password-file`, `--password-stdin` (with `--yes`, not combined with
+> `--api-key-stdin`), `BAZARR_PASSWORD`, or an interactive TTY prompt (there is
+> no raw `--password` flag). Pass `--allow-insecure-password` only when
+> intentionally targeting a non-loopback `http://` URL. Credentials and cookies
+> stay strictly in memory (retained for the `dev` process lifetime to refresh
+> expired confirmations and cleared on exit or on `401`, `403`, or `429`), and
+> the CLI never calls `action=logout` on exit because doing so revokes all
+> browser sessions.
 
 What `bazarr-plugin install` does:
 

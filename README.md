@@ -25,7 +25,7 @@ pip install git+https://github.com/LavX/bazarr-plugin-sdk@v0.3.0
 ## Documentation
 
 - [Building Plugins](docs/BUILDING_PLUGINS.md): plugin kinds, lifecycle hooks, `contributions()`, `HostClient`, `host.events.v1`, spillover, and testing.
-- [UI Bridge](docs/UI_BRIDGE.md): sandboxed `settings_panel` and `media_panel` iframes, `postMessage` v1 protocol, CSP rules, and `--bz-*` tokens.
+- [UI Bridge](docs/UI_BRIDGE.md): sandboxed `settings_panel`, `media_panel`, `pages`, and `widgets` iframes, `postMessage` v1 protocol, CSP rules, and `--bz-*` tokens.
 - [Publishing](docs/PUBLISHING.md): manifest hashes, local zip installs, watch mode, bundled hashed wheels, community catalogs, and PyPI releases.
 - [Stability](docs/STABILITY.md): semantic versioning, deprecation windows, and compatibility guarantees toward `1.0.0`.
 - [plugin.schema.json](schemas/plugin.schema.json): draft 2020-12 JSON Schema for schema-2 `plugin.json` manifests.
@@ -68,10 +68,13 @@ bazarr-plugin install hello_ext-0.1.0.zip --url http://127.0.0.1:6767 --replace
 
 Prefer `BAZARR_API_KEY`, `--api-key-file`, or `--api-key-stdin` (with `--yes`)
 over raw `--api-key` flags, which expose the key in the process list. On
-Bazarr+ instances with form or basic login enabled, `install` and `dev` cannot
-upload with an API key alone (the host returns HTTP `403` `confirm_password`
-requiring a signed-in browser session with recent password confirmation); upload
-the `.zip` via Plugin Hub or test against an instance without login enabled.
+Bazarr+ instances with form or basic login enabled, `install` and `dev` handle
+HTTP `403` `confirm_password` reactively using an in-memory `CookieJar` via
+`--username` (or `BAZARR_USERNAME`) and `--password-file`, `--password-stdin`
+(with `--yes`), `BAZARR_PASSWORD`, or an interactive TTY prompt (no raw
+`--password` flag; credentials stay in memory for the `dev` session and are
+cleared on exit without calling `action=logout`). See
+[docs/BUILDING_PLUGINS.md](docs/BUILDING_PLUGINS.md) for details.
 
 ## Quick Example
 

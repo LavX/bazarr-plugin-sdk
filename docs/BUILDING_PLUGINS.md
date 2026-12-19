@@ -13,7 +13,7 @@ plugin does not declare it as a runtime dependency.
 
 See also:
 
-- [Sandboxed Plugin UI Bridge](UI_BRIDGE.md) for custom `settings_panel` and `media_panel` interfaces.
+- [Sandboxed Plugin UI Bridge](UI_BRIDGE.md) for custom `settings_panel`, `media_panel` (including `episode` and `sports_event`), `pages`, and `widgets` interfaces.
 - [Packaging, Installing, and Publishing](PUBLISHING.md) for local zip installs, bundled wheels, and community catalogs.
 - [Versioning and Stability Policy](STABILITY.md) for compatibility guarantees and deprecation windows.
 
@@ -56,11 +56,36 @@ bazarr-plugin dev my_plugin --url http://127.0.0.1:6767 --yes
 
 `install` and `dev` read `BAZARR_API_KEY` by default (avoid raw `--api-key`
 arguments because they appear in the process list) and refuse HTTP redirects so
-`X-API-KEY` is never forwarded unexpectedly. On hosts with form or basic login
-enabled, `POST /api/plugins/installations/local` returns HTTP `403`
-(`confirm_password`) because it requires a signed-in browser session with recent
-password confirmation; upload the `.zip` through Plugin Hub or target an
-instance without login enabled.
+`X-API-KEY` is never forwarded unexpectedly.
+
+When login is disabled, zero extra authentication requests are sent. On hosts
+with form or basic login enabled, `POST /api/plugins/installations/local`
+returns HTTP `403` (`confirm_password`), and both `install` and `dev` reactively
+authenticate via `POST /api/system/account` (form mode only) and
+`POST /api/system/account/confirm` using an in-memory `CookieJar`, then retry
+the upload once:
+
+- Pass `--username` (or set `BAZARR_USERNAME`; otherwise the CLI reads
+  `auth.username` from `GET /api/system/settings`, or prompts on an interactive
+  TTY). HTTP Basic usernames containing `:` are rejected.
+- Supply the password via `--password-file <path>` (re-read whenever
+  confirmation refreshes), `--password-stdin` (requires `--yes`, cannot be
+  combined with `--api-key-stdin`), `BAZARR_PASSWORD`, or an interactive TTY
+  prompt. There is no raw `--password` CLI flag. Only trailing `\r` and `\n`
+  characters are stripped from `--password-file` and `--password-stdin`.
+- Passwords are never sent over non-loopback `http://` URLs unless
+  `--allow-insecure-password` is given (`localhost`, `127.0.0.1`, `::1`, and
+  all `https://` URLs work without it). Over `http://`, a `Secure` session
+  cookie (or an empty cookie jar after login or confirmation) fails fatally;
+  connect over `https://` or set `auth.cookie_secure` to `auto`.
+- Cookies and passwords are never written to disk. In `dev`, the CLI reuses one
+  in-memory session across polls (keeping a password supplied via
+  `--password-stdin`, `BAZARR_PASSWORD`, or TTY prompt in memory for the life of
+  the `dev` process so 600-second confirmations can refresh automatically) and
+  clears all cached credentials on exit or immediately on `401`, `403`, or
+  `429` (exiting fatally without retrying into the lockout window). The CLI
+  never calls `action=logout` on exit because that revokes all active browser
+  sessions.
 
 Export the draft 2020-12 JSON Schema for editor validation with
 `bazarr-plugin schema --output plugin.schema.json`.

@@ -962,7 +962,10 @@ def test_subtitle_provider_conformance_accepts_top_level_booleans_and_empty_true
 
 def test_ui_bridge_dts_media_type_union_and_process_host_utf8_event():
     dts = (ROOT / "src" / "bazarr_plugin_sdk" / "ui" / "bazarr-ui-bridge.v1.d.ts").read_text(encoding="utf-8")
-    assert 'media_type: "movie" | "series" | "source" | "sports";' in dts
+    assert 'media_type: "movie" | "series" | "episode" | "source" | "sports" | "sports_event";' in dts
+    assert 'entity?: "league" | "event";' in dts
+    assert 'export type PluginPanelKind = "settings" | "media" | "page" | "dashboard_widget";' in dts
+    assert "panelId: string | null;" in dts
     assert "source_group" not in dts
 
     # Verify ProcessHost <-> LoopbackHost parity for UTF-8 and explicit-null event payloads.
