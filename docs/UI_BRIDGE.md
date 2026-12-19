@@ -71,9 +71,12 @@ Rules enforced by the host and `bazarr-plugin validate`:
   - `media_types` (required non-empty unique list drawn from the six mounted
     types: `movie`, `series`, `episode`, `source`, `sports`, and
     `sports_event`). `sports` mounts on the league view with
-    `entity: "league"`. `sports_event` mounts on the event row modal and is
-    delivered with canonical `target.media_type = "sports"` and
-    `target.entity = "event"`. `episode` mounts on episode row modals.
+    `entity: "league"`. `sports_event` mounts on the event row modal: the iframe
+    receives `target.media_type = "sports_event"` (matching the declared slot
+    type), and the host normalizes it to canonical `target.media_type = "sports"`
+    and `target.entity = "event"` before binding ownership and invoking Python
+    `run_action` (so backend code can forward `target` straight to `host.*`
+    calls). `episode` mounts on episode row modals.
     `source_group` has no mounted panel and is not accepted for
     `ui.media_panel`.
 - `ui.pages` is optional (1 to 2 objects). Each entry registers a top-level

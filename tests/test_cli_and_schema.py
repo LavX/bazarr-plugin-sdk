@@ -3540,3 +3540,105 @@ def test_cli_auth_non_utf8_inputs_and_retry_after_redaction(
         assert "logout" not in state.account_actions
     finally:
         _stop_server(srv, th)
+
+
+def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import socket
+    import subprocess
+    import sys
+
+    # P1-1: localhost.localdomain is never trusted for HTTP password transmission; localhost must resolve to loopback.
+    assert cli._is_verified_loopback_host("127.0.0.1") is True
+    assert cli._is_verified_loopback_host("::1") is True
+    assert cli._is_verified_loopback_host("localhost.localdomain") is False
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", 80))],
+    )
+    assert cli._is_verified_loopback_host("localhost", 80) is False
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))],
+    )
+    assert cli._is_verified_loopback_host("localhost", 80) is True
+    sess_ld = cli._AuthSession("http://localhost.localdomain:6767", api_key="k", password="pw")
+    with pytest.raises(cli.CliError) as ld_exc:
+        cli._authenticate_and_confirm(sess_ld, "form")
+    assert ld_exc.value.fatal is True
+    assert "non-loopback" in str(ld_exc.value)
+    assert sess_ld.password is None
+
+    # P2-1: _AuthSession bound to scheme, host, effective port, and base path.
+    pkg = tmp_path / "pkg.zip"
+    pkg.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    https_sess = cli._AuthSession("https://example.com/bazarr", api_key="k", password="pw")
+    https_sess.auth_type = "basic"
+    https_sess.basic_header = "Basic dXNlcjpwdw=="
+    for other_url in (
+        "http://example.com/bazarr",
+        "https://evil.example/bazarr",
+        "https://example.com:8443/bazarr",
+        "https://example.com/other",
+    ):
+        with pytest.raises(cli.CliError) as mis_exc:
+            cli.install_package(pkg, url=other_url, api_key="k", yes=True, auth_session=https_sess)
+        assert mis_exc.value.fatal is True
+        assert "does not match" in str(mis_exc.value)
+
+    # P2-5: embedded URL credentials rejected and structurally redacted.
+    with pytest.raises(cli.CliError) as ui_exc:
+        cli._AuthSession("https://alice:topsecret@example.com", api_key="k")
+    assert ui_exc.value.fatal is True
+    assert "topsecret" not in str(ui_exc.value)
+    sanitized = cli._sanitize_secrets("failed https://alice:s3cr3t@example.com/a?apikey=xyz&password=pqr", ())
+    assert "s3cr3t" not in sanitized and "xyz" not in sanitized and "pqr" not in sanitized
+
+    # P2-2: password file preserves embedded CR and strips only trailing CR/LF; real subprocess rejects invalid UTF-8 stdin.
+    pw_file = tmp_path / "pw.bin"
+    pw_file.write_bytes(b"keep\rmiddle \r\n\n")
+    assert cli._read_password_file(str(pw_file)) == "keep\rmiddle "
+    for flag in ("--password-stdin", "--api-key-stdin"):
+        cmd = [
+            sys.executable,
+            "-B",
+            "-m",
+            "bazarr_plugin_sdk.cli",
+            "install",
+            "--url",
+            "http://127.0.0.1:1",
+            "--yes",
+            flag,
+            str(pkg),
+        ]
+        env = {k: v for k, v in os.environ.items() if k not in ("BAZARR_API_KEY", "BAZARR_PASSWORD")}
+        env["PYTHONPATH"] = str(Path(cli.__file__).resolve().parents[1])
+        env["BAZARR_API_KEY"] = "k"
+        proc = subprocess.run(cmd, input=b"\xff\xfe\n", capture_output=True, env=env, timeout=30, check=False)
+        assert proc.returncode == 1
+        assert b"Traceback" not in proc.stderr
+        assert b"not valid UTF-8" in proc.stderr
+
+    # P1-2: retried install returning 429 is fatal and clears password, basic_header, and cookies.
+    sess = cli._AuthSession("http://127.0.0.1:6767", api_key="k", username="u", password="pw")
+    calls = []
+
+    def fake_http_json(opener, method, url, **kwargs):
+        calls.append((method, url))
+        if url.endswith(cli.CONSENT_PATH):
+            return 200, {"digest": "abc"}
+        if url.endswith(cli.INSTALL_PATH) and len(calls) == 2:
+            raise cli._ConfirmPasswordRequired("confirm", auth_type="basic")
+        raise cli.CliError("HTTP 429 rate limited", status_code=429)
+
+    def fake_auth(s, hint):
+        s.auth_type = "basic"
+        s.basic_header = "Basic dTpwdw=="
+
+    monkeypatch.setattr(cli, "_http_json", fake_http_json)
+    monkeypatch.setattr(cli, "_authenticate_and_confirm", fake_auth)
+    with pytest.raises(cli.CliError) as r429:
+        cli.install_package(pkg, url="http://127.0.0.1:6767", api_key="k", yes=True, auth_session=sess)
+    assert r429.value.fatal is True
+    assert sess.password is None and sess.basic_header is None and len(sess.cookie_jar) == 0
