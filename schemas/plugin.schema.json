@@ -1276,7 +1276,7 @@
     },
     "uiHtmlEntry": {
       "type": "string",
-      "pattern": "^ui/(?:(?!\\.\\.?/)[^/\\\\#?%\\x00-\\x1f\\x7f]+/)*[^/\\\\#?%\\x00-\\x1f\\x7f]+\\.html(?!\\n)$",
+      "pattern": "^ui/(?:(?!\\.\\.?/)[^/\\\\#?%\\x00-\\x1f\\x7f]+/)*(?!\\.+\\.html(?!\\n)$)[^/\\\\#?%\\x00-\\x1f\\x7f]+\\.html(?!\\n)$",
       "description": "Relative POSIX path to a lowercase .html entrypoint under ui/ declared in files."
     },
     "ui": {

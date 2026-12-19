@@ -1912,7 +1912,8 @@ def _validate_ui_html_entry(
         raise ManifestValidationError(f"unsafe {field} path: {entry}")
     if len(parsed.parts) < 2 or parsed.parts[0] != "ui":
         raise ManifestValidationError(f"{field} must be a relative path under ui/")
-    if parsed.suffix != ".html":
+    filename = parsed.name
+    if not filename.endswith(".html") or len(filename) <= 5 or set(filename[:-5]) == {"."}:
         raise ManifestValidationError(f"{field} must end with .html")
     entry_posix = parsed.as_posix()
     if raw_files is not None:
@@ -1965,9 +1966,9 @@ def _resolve_ui_slot_entry(
 
 
 def _validate_ui(manifest: Mapping[str, Any], *, ignore_hashes: bool) -> dict[str, Any] | None:
-    raw = manifest.get("ui")
-    if raw is None:
+    if "ui" not in manifest:
         return None
+    raw = manifest["ui"]
     if not isinstance(raw, dict):
         raise ManifestValidationError("ui must be an object")
     unknown = sorted(str(key) for key in raw if key not in UI_KEYS)
@@ -3813,7 +3814,7 @@ def generate_plugin_json_schema() -> dict[str, Any]:
             },
             "uiHtmlEntry": {
                 "type": "string",
-                "pattern": r"^ui/(?:(?!\.\.?/)[^/\\#?%\x00-\x1f\x7f]+/)*[^/\\#?%\x00-\x1f\x7f]+\.html(?!\n)$",
+                "pattern": r"^ui/(?:(?!\.\.?/)[^/\\#?%\x00-\x1f\x7f]+/)*(?!\.+\.html(?!\n)$)[^/\\#?%\x00-\x1f\x7f]+\.html(?!\n)$",
                 "description": "Relative POSIX path to a lowercase .html entrypoint under ui/ declared in files.",
             },
             "ui": {

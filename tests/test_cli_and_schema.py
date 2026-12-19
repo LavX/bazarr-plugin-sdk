@@ -3642,3 +3642,100 @@ def test_cli_auth_r7_loopback_retry_destination_stdin_and_userinfo(tmp_path: Pat
         cli.install_package(pkg, url="http://127.0.0.1:6767", api_key="k", yes=True, auth_session=sess)
     assert r429.value.fatal is True
     assert sess.password is None and sess.basic_header is None and len(sess.cookie_jar) == 0
+
+
+def test_cli_auth_r8_pinning_settings_errors_urls_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    # P1-1: single DNS lookup pinned for http://localhost (no second getaddrinfo / DNS rebinding).
+    class _OkHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _OkHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        lookups = 0
+
+        def one_shot_gai(host, p, *a, **kw):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", port))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", one_shot_gai)
+        sess = cli._AuthSession(f"http://localhost:{port}", api_key="k", password="pw")
+        cli._ensure_password_transport(sess, sess.base_url)
+        cli._ensure_password_transport(sess, sess.base_url)
+        st, body = cli._http_json(sess.opener, "GET", f"http://localhost:{port}/ping", api_key="k")
+        assert st == 200 and body == {"ok": True}
+        assert lookups == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # P1-1: cached Basic reuse over non-loopback http:// is blocked before sending.
+    pkg = tmp_path / "pkg.zip"
+    pkg.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    sent: list[str] = []
+
+    def spy_http(opener, method, url, **kw):
+        sent.append(url)
+        return 200, {"digest": "abc"}
+
+    monkeypatch.setattr(cli, "_http_json", spy_http)
+    bad_sess = cli._AuthSession("http://example.com:6767", api_key="secret-api-key", password="pw")
+    bad_sess.auth_type = "basic"
+    bad_sess.basic_header = "Basic dTpwdw=="
+    with pytest.raises(cli.CliError) as b_exc:
+        cli.install_package(
+            pkg, url="http://example.com:6767", api_key="secret-api-key", yes=True, auth_session=bad_sess
+        )
+    assert b_exc.value.fatal is True
+    assert "non-loopback" in str(b_exc.value)
+    assert bad_sess.basic_header is None and bad_sess.password is None
+    assert all(not u.endswith(cli.INSTALL_PATH) for u in sent)
+
+    # P1-2: settings discovery 401/403/429 raises fatal CliError and clears session.
+    for code in (401, 403, 429):
+
+        def fail_settings(opener, method, url, **kw):
+            raise cli.CliError(f"HTTP {code}", status_code=code)
+
+        monkeypatch.setattr(cli, "_http_json", fail_settings)
+        s = cli._AuthSession("http://127.0.0.1:6767", api_key="k", password="pw")
+        with pytest.raises(cli.CliError) as s_exc:
+            cli._authenticate_and_confirm(s, None)
+        assert s_exc.value.fatal is True and s_exc.value.status_code == code
+        assert s.password is None
+
+    # P2-1 & P2-3: empty query/fragment delimiters and malformed ports/IPv6 raise fatal CliError.
+    for bad_url in (
+        "http://127.0.0.1:6767?",
+        "http://127.0.0.1:6767#",
+        "http://127.0.0.1:6767/?",
+        "http://127.0.0.1:abc",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:0",
+        "http://[::1",
+    ):
+        with pytest.raises(cli.CliError) as u_exc:
+            cli._validate_base_url(bad_url)
+        assert u_exc.value.fatal is True
+
+    # P2-5: apostrophe userinfo, scheme-relative URLs, and apostrophe query values redacted.
+    msg = "failed https://alice:o'brien@example.com/a and //bob:s3cr'3t@example.com/b?apikey=a'b&password=c'd"
+    redacted = cli._sanitize_secrets(msg, ())
+    for secret in ("o'brien", "brien", "s3cr'3t", "a'b", "c'd"):
+        assert secret not in redacted, redacted

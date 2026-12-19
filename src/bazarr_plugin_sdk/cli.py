@@ -10,6 +10,7 @@ import base64
 import getpass
 import hashlib
 import html
+import http.client
 import http.cookiejar
 import io
 import ipaddress
@@ -83,9 +84,9 @@ SETTINGS_PATH = "/api/system/settings"
 ACCOUNT_PATH = "/api/system/account"
 ACCOUNT_CONFIRM_PATH = "/api/system/account/confirm"
 _SECURE_COOKIE_ATTR_RE = re.compile(r";\s*secure(?:\s*;|\s*$)", re.IGNORECASE)
-_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/?#\"'<>]+)@")
+_URL_USERINFO_RE = re.compile(r"((?:[a-zA-Z][a-zA-Z0-9+.-]*:|(?<![a-zA-Z0-9+.-:/]))//)([^\s/?#<>]+)@")
 _URL_SECRET_PARAM_RE = re.compile(
-    r"([?&](?:apikey|api_key|password|passwd|token|secret)=)([^&\s#\"']+)",
+    r"([?&](?:apikey|api_key|password|passwd|token|secret)=)([^&\s#<>]+)",
     re.IGNORECASE,
 )
 _CONFIRM_PASSWORD_GUIDANCE = (
@@ -1229,56 +1230,126 @@ def _is_loopback_host(hostname: str | None) -> bool:
         return False
 
 
-def _is_verified_loopback_host(hostname: str | None, port: int | None = None) -> bool:
-    """Return True only when hostname is a literal loopback IP or 'localhost' resolving solely to loopback."""
+_AddrInfo = tuple[int, int, int, str, tuple[Any, ...]]
+
+
+def _resolve_verified_loopback(hostname: str | None, port: int | None = None) -> tuple[_AddrInfo, ...] | None:
+    """Resolve loopback target once and return verified socket addresses, or None if not loopback."""
     if not hostname:
-        return False
+        return None
     lower = hostname.strip().lower().rstrip(".")
+    target_port = port if port is not None else 80
     try:
-        return ipaddress.ip_address(lower).is_loopback
+        literal = ipaddress.ip_address(lower.split("%", 1)[0])
     except ValueError:
-        pass
+        literal = None
+    if literal is not None:
+        if not literal.is_loopback:
+            return None
+        if literal.version == 6:
+            return ((int(socket.AF_INET6), int(socket.SOCK_STREAM), 0, "", (str(literal), target_port, 0, 0)),)
+        return ((int(socket.AF_INET), int(socket.SOCK_STREAM), 0, "", (str(literal), target_port)),)
     if lower != "localhost":
-        return False
+        return None
     try:
-        infos = socket.getaddrinfo(lower, port or 80, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(lower, target_port, type=socket.SOCK_STREAM)
     except OSError:
-        return False
+        return None
     if not infos:
-        return False
+        return None
+    verified: list[_AddrInfo] = []
     for info in infos:
         addr = info[4][0]
         if not isinstance(addr, str):
-            return False
+            return None
         try:
             ip = ipaddress.ip_address(addr.split("%", 1)[0])
         except ValueError:
-            return False
+            return None
         if not ip.is_loopback:
-            return False
-    return True
+            return None
+        verified.append((int(info[0]), int(info[1]), int(info[2]), str(info[3]), tuple(info[4])))
+    return tuple(verified)
+
+
+def _is_verified_loopback_host(hostname: str | None, port: int | None = None) -> bool:
+    """Return True only when hostname is a literal loopback IP or 'localhost' resolving solely to loopback."""
+    return _resolve_verified_loopback(hostname, port) is not None
+
+
+class _LoopbackPinnedHTTPHandler(urllib.request.HTTPHandler):
+    """Connect http://localhost directly to pre-verified loopback addresses without a second DNS lookup."""
+
+    def __init__(self, expected_host: str, pinned_infos: tuple[_AddrInfo, ...]) -> None:
+        super().__init__()
+        self._expected_host = expected_host.strip().lower().rstrip(".")
+        self._pinned_infos = pinned_infos
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        parsed = urllib.parse.urlsplit(req.full_url)
+        req_host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if req_host != self._expected_host:
+            return super().http_open(req)
+        pinned_infos = self._pinned_infos
+
+        class _PinnedConnection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                last_err: OSError | None = None
+                for family, socktype, proto, _, sockaddr in pinned_infos:
+                    sock: socket.socket | None = None
+                    try:
+                        sock = socket.socket(family, socktype, proto)
+                        timeout = self.timeout
+                        if isinstance(timeout, (int, float)) or timeout is None:
+                            sock.settimeout(timeout)
+                        sock.connect(sockaddr)
+                        self.sock = sock
+                        return
+                    except OSError as exc:
+                        last_err = exc
+                        if sock is not None:
+                            sock.close()
+                if last_err is not None:
+                    raise last_err
+                raise OSError("no verified loopback addresses available")
+
+        return self.do_open(_PinnedConnection, req)
 
 
 def _validate_base_url(url: str) -> str:
-    base = url.strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(base)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+    raw = url.strip()
+    if "?" in raw or "#" in raw:
+        raise CliError("Bazarr+ base URL must not include a query string or fragment", fatal=True)
+    base = raw.rstrip("/")
+    try:
+        parsed = urllib.parse.urlsplit(base)
+        port = parsed.port
+    except ValueError:
+        raise CliError(_sanitize_secrets(f"invalid Bazarr+ URL: {url}", ()), fatal=True) from None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise CliError(_sanitize_secrets(f"invalid Bazarr+ URL: {url}", ()), fatal=True)
+    if port is not None and not (1 <= port <= 65535):
         raise CliError(_sanitize_secrets(f"invalid Bazarr+ URL: {url}", ()), fatal=True)
     if parsed.username is not None or parsed.password is not None:
         raise CliError(
             "Bazarr+ URL must not include embedded credentials; use --username with --password-file or --password-stdin",
             fatal=True,
         )
-    if parsed.query or parsed.fragment:
-        raise CliError("Bazarr+ base URL must not include a query string or fragment", fatal=True)
     return base
 
 
 def _canonical_destination(url: str) -> tuple[str, str, int | None, str]:
-    parsed = urllib.parse.urlsplit(url.strip())
+    raw = url.strip()
+    if "?" in raw or "#" in raw:
+        raise CliError("Bazarr+ base URL must not include a query string or fragment", fatal=True)
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise CliError(_sanitize_secrets(f"invalid Bazarr+ URL: {url}", ()), fatal=True) from None
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").lower().rstrip(".")
-    return (scheme, host, _effective_port(scheme, parsed.port), parsed.path.rstrip("/"))
+    return (scheme, host, _effective_port(scheme, port), parsed.path.rstrip("/"))
 
 
 def _effective_port(scheme: str | None, port: int | None) -> int | None:
@@ -1413,6 +1484,7 @@ def _build_opener(
     url: str,
     *,
     cookie_jar: http.cookiejar.CookieJar | None = None,
+    pinned_loopback: tuple[_AddrInfo, ...] | None = None,
 ) -> urllib.request.OpenerDirector:
     parsed = urllib.parse.urlsplit(url)
     if _is_loopback_host(parsed.hostname) or _matches_no_proxy(parsed.hostname, parsed.scheme, parsed.port):
@@ -1421,6 +1493,8 @@ def _build_opener(
         proxies = {k.lower(): v for k, v in urllib.request.getproxies().items() if k.lower() != "no" and v}
         proxy_handler = _AuthoritativeProxyHandler(proxies)
     handlers: list[urllib.request.BaseHandler] = [proxy_handler, _NoRedirectHandler()]
+    if pinned_loopback and parsed.scheme.lower() == "http" and parsed.hostname:
+        handlers.append(_LoopbackPinnedHTTPHandler(parsed.hostname, pinned_loopback))
     if cookie_jar is not None:
         handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
     return urllib.request.build_opener(*handlers)
@@ -1450,6 +1524,8 @@ class _AuthSession:
         self.api_key = api_key
         self.cookie_jar = http.cookiejar.CookieJar()
         self.opener = _build_opener(self.base_url, cookie_jar=self.cookie_jar)
+        self._default_opener = self.opener
+        self._pinned_loopback: tuple[_AddrInfo, ...] | None = None
         self.username = username
         self.password = password
         self.password_file = password_file
@@ -1487,6 +1563,7 @@ class _AuthSession:
         self.password = None
         self.basic_header = None
         self.logged_in = False
+        self._pinned_loopback = None
         self.cookie_jar.clear()
 
 
@@ -1541,7 +1618,7 @@ def _http_request(
             raw = response.read().decode("utf-8", errors="replace")
             return status, resp_headers, raw
     except CliError as exc:
-        raise CliError(_sanitize_secrets(str(exc), all_secrets), fatal=exc.fatal) from None
+        raise CliError(_sanitize_secrets(str(exc), all_secrets), fatal=exc.fatal, status_code=exc.status_code) from None
     except urllib.error.HTTPError as exc:
         raw_err = ""
         resp_headers = exc.headers if exc.headers is not None else Message()
@@ -1679,6 +1756,7 @@ def _post_account_form(
     *,
     include_basic: bool = False,
 ) -> tuple[int, Message, str]:
+    _ensure_password_transport(session, session.base_url)
     body = urllib.parse.urlencode(form_fields).encode("utf-8")
     unredirected = {"Authorization": session.basic_header} if (include_basic and session.basic_header) else None
     return _http_request(
@@ -1693,20 +1771,36 @@ def _post_account_form(
     )
 
 
-def _authenticate_and_confirm(session: _AuthSession, auth_type_hint: str | None) -> None:
-    """Authenticate (form only) and confirm password in memory after 403 confirm_password."""
-    parsed = urllib.parse.urlsplit(session.base_url)
-    if (
-        parsed.scheme == "http"
-        and not _is_verified_loopback_host(parsed.hostname, parsed.port)
-        and not session.allow_insecure_password
-    ):
+def _ensure_password_transport(session: _AuthSession, url: str) -> None:
+    """Enforce https:// or verified, pinned loopback http:// before transmitting passwords."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "http" or session.allow_insecure_password:
+        return
+    if session._pinned_loopback is not None:
+        return
+    pinned = _resolve_verified_loopback(parsed.hostname, parsed.port)
+    if not pinned:
         session.clear()
         raise CliError(
             "refusing to transmit a login password over non-loopback http://; "
             "use https:// or pass --allow-insecure-password",
             fatal=True,
         )
+    session._pinned_loopback = pinned
+    host_lower = (parsed.hostname or "").strip().lower().rstrip(".")
+    if (
+        host_lower == "localhost"
+        and session.opener is session._default_opener
+        and isinstance(session.opener, urllib.request.OpenerDirector)
+    ):
+        pinned_opener = _build_opener(session.base_url, cookie_jar=session.cookie_jar, pinned_loopback=pinned)
+        session.opener = pinned_opener
+        session._default_opener = pinned_opener
+
+
+def _authenticate_and_confirm(session: _AuthSession, auth_type_hint: str | None) -> None:
+    """Authenticate (form only) and confirm password in memory after 403 confirm_password."""
+    _ensure_password_transport(session, session.base_url)
 
     auth_type = auth_type_hint if auth_type_hint in ("form", "basic") else session.auth_type
     if auth_type not in ("form", "basic") or not session.username:
@@ -1718,7 +1812,15 @@ def _authenticate_and_confirm(session: _AuthSession, auth_type_hint: str | None)
                 api_key=session.api_key,
                 secrets=session.secrets(),
             )
-        except CliError:
+        except CliError as exc:
+            if exc.status_code in (401, 403, 429):
+                active = session.secrets()
+                session.clear()
+                raise CliError(
+                    _sanitize_secrets(str(exc), active),
+                    fatal=True,
+                    status_code=exc.status_code,
+                ) from None
             settings_payload = None
         if isinstance(settings_payload, dict):
             auth_cfg = settings_payload.get("auth")
@@ -1965,7 +2067,6 @@ def install_package(
             raise CliError("auth_session base URL does not match target URL", fatal=True)
 
     try:
-        opener = session.opener
 
         def _run_http_json(
             method: str,
@@ -1976,9 +2077,13 @@ def install_package(
             unredirected_headers: dict[str, str] | None = None,
             allow_confirm_signal: bool = False,
         ) -> tuple[int, Any]:
+            if unredirected_headers and any(
+                k.lower() == "authorization" and v.lower().startswith("basic ") for k, v in unredirected_headers.items()
+            ):
+                _ensure_password_transport(session, req_url)
             try:
                 return _http_json(
-                    opener,
+                    session.opener,
                     method,
                     req_url,
                     api_key=api_key,
