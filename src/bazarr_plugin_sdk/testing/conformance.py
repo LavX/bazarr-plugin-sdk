@@ -454,96 +454,24 @@ def run_post_processor_conformance(
     )
 
 
-def run_sync_engine_conformance(
-    plugin_class: type,
-    *,
-    samples: Mapping[str, Mapping[str, Any]] | None = None,
-    host_calls: Mapping[str, HostCallHandler | None] | None = None,
-    granted_capabilities: Iterable[str] | None = None,
-    entry: str | None = None,
-    paths: tuple[str, ...] = (),
-    timeout: float = 10.0,
-) -> list[str]:
+def run_sync_engine_conformance(plugin_class: type, **kwargs: Any) -> list[str]:
     """Run the conformance suite for a ``bazarr.sync_engine.v1`` plugin."""
-    return run_conformance(
-        plugin_class,
-        kind_api=_SYNC_ENGINE_KIND_API,
-        samples=samples,
-        host_calls=host_calls,
-        granted_capabilities=granted_capabilities,
-        entry=entry,
-        paths=paths,
-        timeout=timeout,
-    )
+    return run_conformance(plugin_class, kind_api=_SYNC_ENGINE_KIND_API, **kwargs)
 
 
-def run_ocr_engine_conformance(
-    plugin_class: type,
-    *,
-    samples: Mapping[str, Mapping[str, Any]] | None = None,
-    host_calls: Mapping[str, HostCallHandler | None] | None = None,
-    granted_capabilities: Iterable[str] | None = None,
-    entry: str | None = None,
-    paths: tuple[str, ...] = (),
-    timeout: float = 10.0,
-) -> list[str]:
+def run_ocr_engine_conformance(plugin_class: type, **kwargs: Any) -> list[str]:
     """Run the conformance suite for a ``bazarr.ocr_engine.v1`` plugin."""
-    return run_conformance(
-        plugin_class,
-        kind_api=_OCR_ENGINE_KIND_API,
-        samples=samples,
-        host_calls=host_calls,
-        granted_capabilities=granted_capabilities,
-        entry=entry,
-        paths=paths,
-        timeout=timeout,
-    )
+    return run_conformance(plugin_class, kind_api=_OCR_ENGINE_KIND_API, **kwargs)
 
 
-def run_notifier_conformance(
-    plugin_class: type,
-    *,
-    samples: Mapping[str, Mapping[str, Any]] | None = None,
-    host_calls: Mapping[str, HostCallHandler | None] | None = None,
-    granted_capabilities: Iterable[str] | None = None,
-    entry: str | None = None,
-    paths: tuple[str, ...] = (),
-    timeout: float = 10.0,
-) -> list[str]:
+def run_notifier_conformance(plugin_class: type, **kwargs: Any) -> list[str]:
     """Run the conformance suite for a ``bazarr.notifier.v1`` plugin."""
-    return run_conformance(
-        plugin_class,
-        kind_api=_NOTIFIER_KIND_API,
-        samples=samples,
-        host_calls=host_calls,
-        granted_capabilities=granted_capabilities,
-        entry=entry,
-        paths=paths,
-        timeout=timeout,
-    )
+    return run_conformance(plugin_class, kind_api=_NOTIFIER_KIND_API, **kwargs)
 
 
-def run_media_source_conformance(
-    plugin_class: type,
-    *,
-    samples: Mapping[str, Mapping[str, Any]] | None = None,
-    host_calls: Mapping[str, HostCallHandler | None] | None = None,
-    granted_capabilities: Iterable[str] | None = None,
-    entry: str | None = None,
-    paths: tuple[str, ...] = (),
-    timeout: float = 10.0,
-) -> list[str]:
+def run_media_source_conformance(plugin_class: type, **kwargs: Any) -> list[str]:
     """Run the conformance suite for a ``bazarr.media_source.v1`` plugin."""
-    return run_conformance(
-        plugin_class,
-        kind_api=_MEDIA_SOURCE_KIND_API,
-        samples=samples,
-        host_calls=host_calls,
-        granted_capabilities=granted_capabilities,
-        entry=entry,
-        paths=paths,
-        timeout=timeout,
-    )
+    return run_conformance(plugin_class, kind_api=_MEDIA_SOURCE_KIND_API, **kwargs)
 
 
 def run_workflow_conformance(
@@ -737,29 +665,20 @@ def _check_sample_result(kind_api: str, name: str, value: Any) -> None:
     elif name == "run_action":
         assert isinstance(value, dict), "run_action must return an object"
 
-    if kind_api == _POST_PROCESSOR_KIND_API:
+    if kind_api in {
+        _POST_PROCESSOR_KIND_API,
+        _SYNC_ENGINE_KIND_API,
+        _OCR_ENGINE_KIND_API,
+        _NOTIFIER_KIND_API,
+        _MEDIA_SOURCE_KIND_API,
+    }:
         if name == "validate":
-            assert isinstance(value, dict), "validate must return an object"
-            if "valid" in value:
-                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
-            if "errors" in value:
-                assert isinstance(value["errors"], list), "validate errors must be a list"
-            if "contributions" in value:
-                assert isinstance(value["contributions"], dict), "validate contributions must be an object"
-        elif name == "process":
+            _check_validate_result(value)
+        elif kind_api == _POST_PROCESSOR_KIND_API and name == "process":
             assert isinstance(value, dict), "process must return an object"
             if "warnings" in value:
                 assert isinstance(value["warnings"], list), "process warnings must be a list"
-    elif kind_api == _SYNC_ENGINE_KIND_API:
-        if name == "validate":
-            assert isinstance(value, dict), "validate must return an object"
-            if "valid" in value:
-                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
-            if "errors" in value:
-                assert isinstance(value["errors"], list), "validate errors must be a list"
-            if "contributions" in value:
-                assert isinstance(value["contributions"], dict), "validate contributions must be an object"
-        elif name == "sync":
+        elif kind_api == _SYNC_ENGINE_KIND_API and name == "sync":
             assert isinstance(value, dict), "sync must return an object"
             if "offset_ms" in value and value["offset_ms"] is not None:
                 assert isinstance(value["offset_ms"], (int, float)) and not isinstance(value["offset_ms"], bool), (
@@ -767,16 +686,7 @@ def _check_sample_result(kind_api: str, name: str, value: Any) -> None:
                 )
             if "warnings" in value:
                 assert isinstance(value["warnings"], list), "sync warnings must be a list"
-    elif kind_api == _OCR_ENGINE_KIND_API:
-        if name == "validate":
-            assert isinstance(value, dict), "validate must return an object"
-            if "valid" in value:
-                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
-            if "errors" in value:
-                assert isinstance(value["errors"], list), "validate errors must be a list"
-            if "contributions" in value:
-                assert isinstance(value["contributions"], dict), "validate contributions must be an object"
-        elif name == "recognize":
+        elif kind_api == _OCR_ENGINE_KIND_API and name == "recognize":
             assert isinstance(value, dict), "recognize must return an object"
             if "content" in value and value["content"] is not None:
                 assert isinstance(value["content"], str), "recognize content must be a string"
@@ -784,28 +694,10 @@ def _check_sample_result(kind_api: str, name: str, value: Any) -> None:
                 assert isinstance(value["cues"], list), "recognize cues must be a list"
             if "warnings" in value:
                 assert isinstance(value["warnings"], list), "recognize warnings must be a list"
-    elif kind_api == _NOTIFIER_KIND_API:
-        if name == "validate":
-            assert isinstance(value, dict), "validate must return an object"
-            if "valid" in value:
-                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
-            if "errors" in value:
-                assert isinstance(value["errors"], list), "validate errors must be a list"
-            if "contributions" in value:
-                assert isinstance(value["contributions"], dict), "validate contributions must be an object"
-        elif name == "send":
+        elif kind_api == _NOTIFIER_KIND_API and name == "send":
             assert isinstance(value, dict), "send must return an object"
             assert isinstance(value.get("ok"), bool), "send must include a boolean ok flag"
-    elif kind_api == _MEDIA_SOURCE_KIND_API:
-        if name == "validate":
-            assert isinstance(value, dict), "validate must return an object"
-            if "valid" in value:
-                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
-            if "errors" in value:
-                assert isinstance(value["errors"], list), "validate errors must be a list"
-            if "contributions" in value:
-                assert isinstance(value["contributions"], dict), "validate contributions must be an object"
-        elif name == "list_items":
+        elif kind_api == _MEDIA_SOURCE_KIND_API and name == "list_items":
             assert isinstance(value, dict), "list_items must return an object"
             items = value.get("items")
             assert isinstance(items, list) and all(isinstance(item, dict) for item in items), (
@@ -823,6 +715,16 @@ def _check_sample_result(kind_api: str, name: str, value: Any) -> None:
             assert isinstance(value.get("candidates"), list), "match result must include a candidates list"
         elif name == "run":
             assert isinstance(value, dict), "run must return an object"
+
+
+def _check_validate_result(value: Any) -> None:
+    assert isinstance(value, dict), "validate must return an object"
+    if "valid" in value:
+        assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
+    if "errors" in value:
+        assert isinstance(value["errors"], list), "validate errors must be a list"
+    if "contributions" in value:
+        assert isinstance(value["contributions"], dict), "validate contributions must be an object"
 
 
 def _need_ok(response: Response) -> None:
