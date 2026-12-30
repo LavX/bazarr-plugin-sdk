@@ -34,20 +34,28 @@ from typing import Any
 from .. import __version__
 from .._protocol import frames
 from ..contributions import validate_contributions
+from ..egress_proxy.v1 import EGRESS_MODES
 from ..errors import ERROR_CODES
 from ..kinds import LIFECYCLE_METHOD_NAMES, get_kind
 from .host import HostCallHandler, HostFailure, LoopbackHost, ProcessHost, Response
 
 CANCEL_GRACE = 5.0
 _SPENDING_CALLS = ("reserve", "checkpoint")
-_CANCEL_OPERATIONS = ("translate", "transcribe", "process", "run", "search", "download")
+_CANCEL_OPERATIONS = ("translate", "transcribe", "process", "run", "search", "download", "resolve_route", "test")
+_EGRESS_PROXY_KIND_API = "bazarr.egress_proxy.v1"
 _EXTENSION_KIND_API = "bazarr.extension.v1"
 _POST_PROCESSOR_KIND_API = "bazarr.post_processor.v1"
 _SUBTITLE_PROVIDER_KIND_API = "bazarr.subtitle_provider.v1"
 _WORKFLOW_KIND_API = "bazarr.workflow.v1"
 _CONTRIBUTIONS_KIND_APIS = frozenset({_EXTENSION_KIND_API, _POST_PROCESSOR_KIND_API, _WORKFLOW_KIND_API})
 _LIFECYCLE_KIND_APIS = frozenset(
-    {_EXTENSION_KIND_API, _POST_PROCESSOR_KIND_API, _SUBTITLE_PROVIDER_KIND_API, _WORKFLOW_KIND_API}
+    {
+        _EGRESS_PROXY_KIND_API,
+        _EXTENSION_KIND_API,
+        _POST_PROCESSOR_KIND_API,
+        _SUBTITLE_PROVIDER_KIND_API,
+        _WORKFLOW_KIND_API,
+    }
 )
 
 
@@ -130,6 +138,19 @@ def run_conformance(
                     _assert_no_required_secrets(plugin_class, method.name)
 
         check("no_secrets", secret_free_methods)
+    elif kind_api == _EGRESS_PROXY_KIND_API:
+
+        def egress_secret_free_methods() -> None:
+            for required_secret_free in ("describe", "validate", "migrate", *LIFECYCLE_METHOD_NAMES):
+                method = spec.methods[required_secret_free]
+                assert not method.secrets and method.embed_secrets_in is None, (
+                    f"{required_secret_free} must not declare worker-side secrets"
+                )
+            for method in spec.methods.values():
+                if not method.secrets and method.embed_secrets_in is None:
+                    _assert_no_required_secrets(plugin_class, method.name)
+
+        check("no_secrets", egress_secret_free_methods)
     elif kind_api == _SUBTITLE_PROVIDER_KIND_API:
 
         def provider_secret_free_methods() -> None:
@@ -261,6 +282,15 @@ def run_conformance(
 
                 check("migrate", migrate_check)
 
+        if kind_api == _EGRESS_PROXY_KIND_API and "migrate" not in samples:
+
+            def egress_migrate_check() -> None:
+                response = host.request("migrate", {"from_version": 1, "settings": {}}, wait=timeout)
+                _need_ok(response)
+                assert isinstance(response.value, dict), "migrate must return an object"
+
+            check("migrate", egress_migrate_check)
+
         if kind_api in _LIFECYCLE_KIND_APIS:
 
             def lifecycle_hooks_check() -> None:
@@ -315,6 +345,29 @@ def run_conformance(
     if failures:
         raise ConformanceError(failures)
     return passed
+
+
+def run_egress_proxy_conformance(
+    plugin_class: type,
+    *,
+    samples: Mapping[str, Mapping[str, Any]] | None = None,
+    host_calls: Mapping[str, HostCallHandler | None] | None = None,
+    granted_capabilities: Iterable[str] | None = None,
+    entry: str | None = None,
+    paths: tuple[str, ...] = (),
+    timeout: float = 10.0,
+) -> list[str]:
+    """Run the conformance suite for a ``bazarr.egress_proxy.v1`` plugin."""
+    return run_conformance(
+        plugin_class,
+        kind_api=_EGRESS_PROXY_KIND_API,
+        samples=samples,
+        host_calls=host_calls,
+        granted_capabilities=granted_capabilities,
+        entry=entry,
+        paths=paths,
+        timeout=timeout,
+    )
 
 
 def run_extension_conformance(
@@ -450,6 +503,48 @@ def _check_sample_result(kind_api: str, name: str, value: Any) -> None:
     if name in LIFECYCLE_METHOD_NAMES:
         assert value is None or isinstance(value, dict), f"{name} must return None or an object"
         return
+    if kind_api == _EGRESS_PROXY_KIND_API:
+        if name == "validate":
+            assert isinstance(value, dict), "validate must return an object"
+            if "valid" in value:
+                assert isinstance(value["valid"], bool), "validate valid flag must be a boolean"
+            if "errors" in value:
+                assert isinstance(value["errors"], (list, dict)), "validate errors must be a list or object"
+        elif name == "migrate":
+            assert isinstance(value, dict), "migrate must return an object"
+        elif name == "resolve_route":
+            assert isinstance(value, dict), "resolve_route must return an object"
+            mode = value.get("mode")
+            assert isinstance(mode, str) and mode in EGRESS_MODES, (
+                f"resolve_route mode must be one of {sorted(EGRESS_MODES)!r}"
+            )
+            if "kill_switch" in value:
+                assert isinstance(value["kill_switch"], bool), "resolve_route kill_switch must be a boolean"
+            if "bypass_rules" in value:
+                assert isinstance(value["bypass_rules"], list) and all(
+                    isinstance(r, str) for r in value["bypass_rules"]
+                ), "resolve_route bypass_rules must be a list of strings"
+            if "runtime_env" in value:
+                assert isinstance(value["runtime_env"], dict) and all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in value["runtime_env"].items()
+                ), "resolve_route runtime_env must be a string-to-string object"
+            if "secret_files" in value:
+                assert isinstance(value["secret_files"], dict) and all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in value["secret_files"].items()
+                ), "resolve_route secret_files must be a string-to-string object"
+        elif name == "get_status":
+            assert isinstance(value, dict), "get_status must return an object"
+            state = value.get("state")
+            assert isinstance(state, str) and state.strip(), "get_status must include a non-empty string state"
+            for flag in ("connected", "kill_switch"):
+                if flag in value:
+                    assert isinstance(value[flag], bool), f"get_status {flag} must be a boolean"
+        elif name == "test":
+            assert isinstance(value, dict), "test must return an object"
+            assert isinstance(value.get("ok"), bool), "test must include a boolean ok flag"
+        elif name == "run_action":
+            assert isinstance(value, dict), "run_action must return an object"
+        return
     if kind_api == _SUBTITLE_PROVIDER_KIND_API:
         if name == "validate":
             assert isinstance(value, dict), "validate must return an object"
@@ -580,6 +675,7 @@ __all__ = [
     "CANCEL_GRACE",
     "ConformanceError",
     "run_conformance",
+    "run_egress_proxy_conformance",
     "run_extension_conformance",
     "run_post_processor_conformance",
     "run_subtitle_provider_conformance",
