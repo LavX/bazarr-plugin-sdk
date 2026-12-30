@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, TypedDict
 
+from .._worker_base import LifecycleHooksMixin
 from ..context import PluginContext
 from ..kinds import KindSpec, MethodSpec, lifecycle_methods
 
@@ -107,7 +108,7 @@ class TestResult(_TestResultRequired, total=False):
     details: dict[str, Any]
 
 
-class EgressProxyPlugin:
+class EgressProxyPlugin(LifecycleHooksMixin):
     """Base class of an egress proxy plugin. Construct it without arguments."""
 
     kind_apis: ClassVar[tuple[str, ...]] = (KIND_API,)
@@ -168,26 +169,6 @@ class EgressProxyPlugin:
     ) -> dict[str, Any]:
         """Run a manifest-declared settings, page, or dashboard widget action."""
         raise NotImplementedError
-
-    async def on_install(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called after the plugin is installed. Receives no secrets."""
-        return None
-
-    async def on_upgrade(self, from_version: str, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called after upgrading from ``from_version``. Receives no secrets."""
-        return None
-
-    async def on_uninstall(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is uninstalled. Receives no secrets."""
-        return None
-
-    async def on_enable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is enabled. Receives no secrets."""
-        return None
-
-    async def on_disable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is disabled. Receives no secrets."""
-        return None
 
 
 SPEC = KindSpec(

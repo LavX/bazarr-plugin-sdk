@@ -36,8 +36,12 @@ def test_all_expected_kinds_are_registered():
     assert known_kind_apis() == (
         "bazarr.egress_proxy.v1",
         "bazarr.extension.v1",
+        "bazarr.media_source.v1",
+        "bazarr.notifier.v1",
+        "bazarr.ocr_engine.v1",
         "bazarr.post_processor.v1",
         "bazarr.subtitle_provider.v1",
+        "bazarr.sync_engine.v1",
         "bazarr.transcriber.v1",
         "bazarr.translator.v1",
         "bazarr.workflow.v1",

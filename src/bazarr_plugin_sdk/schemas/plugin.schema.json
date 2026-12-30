@@ -39,9 +39,13 @@
       "enum": [
         "egress_proxy",
         "extension",
+        "media_source",
+        "notifier",
+        "ocr_engine",
         "post_processor",
         "service",
         "subtitle_provider",
+        "sync_engine",
         "transcriber",
         "translator",
         "workflow"
