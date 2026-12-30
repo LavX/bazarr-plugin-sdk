@@ -47,13 +47,21 @@ POST_PROCESSOR = "post_processor"
 WORKFLOW = "workflow"
 EXTENSION = "extension"
 EGRESS_PROXY = "egress_proxy"
+SYNC_ENGINE = "sync_engine"
+OCR_ENGINE = "ocr_engine"
+NOTIFIER = "notifier"
+MEDIA_SOURCE = "media_source"
 
 KNOWN_KINDS: tuple[str, ...] = (
     EGRESS_PROXY,
     EXTENSION,
+    MEDIA_SOURCE,
+    NOTIFIER,
+    OCR_ENGINE,
     POST_PROCESSOR,
     SERVICE,
     SUBTITLE_PROVIDER,
+    SYNC_ENGINE,
     TRANSCRIBER,
     TRANSLATOR,
     WORKFLOW,
@@ -464,6 +472,66 @@ _FALLBACK_KIND_API_METHODS: dict[str, frozenset[str]] = {
             "on_disable",
         }
     ),
+    "bazarr.media_source.v1": frozenset(
+        {
+            "describe",
+            "validate",
+            "migrate",
+            "contributions",
+            "options",
+            "test",
+            "list_items",
+            "on_task",
+            "on_event",
+            "on_webhook",
+            "run_action",
+            "on_install",
+            "on_upgrade",
+            "on_uninstall",
+            "on_enable",
+            "on_disable",
+        }
+    ),
+    "bazarr.notifier.v1": frozenset(
+        {
+            "describe",
+            "validate",
+            "migrate",
+            "contributions",
+            "options",
+            "test",
+            "send",
+            "on_task",
+            "on_event",
+            "on_webhook",
+            "run_action",
+            "on_install",
+            "on_upgrade",
+            "on_uninstall",
+            "on_enable",
+            "on_disable",
+        }
+    ),
+    "bazarr.ocr_engine.v1": frozenset(
+        {
+            "describe",
+            "validate",
+            "migrate",
+            "contributions",
+            "options",
+            "test",
+            "recognize",
+            "on_task",
+            "on_event",
+            "on_webhook",
+            "run_action",
+            "on_install",
+            "on_upgrade",
+            "on_uninstall",
+            "on_enable",
+            "on_disable",
+        }
+    ),
     "bazarr.post_processor.v1": frozenset(
         {
             "describe",
@@ -491,6 +559,26 @@ _FALLBACK_KIND_API_METHODS: dict[str, frozenset[str]] = {
             "test",
             "search",
             "download",
+            "on_install",
+            "on_upgrade",
+            "on_uninstall",
+            "on_enable",
+            "on_disable",
+        }
+    ),
+    "bazarr.sync_engine.v1": frozenset(
+        {
+            "describe",
+            "validate",
+            "migrate",
+            "contributions",
+            "options",
+            "test",
+            "sync",
+            "on_task",
+            "on_event",
+            "on_webhook",
+            "run_action",
             "on_install",
             "on_upgrade",
             "on_uninstall",
@@ -548,6 +636,33 @@ _FALLBACK_KIND_API_METHOD_PARAMS: dict[str, dict[str, frozenset[str]]] = {
         "on_webhook": frozenset({"request"}),
         "run_action": frozenset({"action"}),
     },
+    "bazarr.media_source.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "list_items": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
+    "bazarr.notifier.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "send": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
+    "bazarr.ocr_engine.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "recognize": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
+    },
     "bazarr.post_processor.v1": {
         "migrate": frozenset({"from_version", "settings"}),
         "options": frozenset({"field"}),
@@ -560,6 +675,15 @@ _FALLBACK_KIND_API_METHOD_PARAMS: dict[str, dict[str, frozenset[str]]] = {
     "bazarr.subtitle_provider.v1": {
         "search": frozenset({"video", "languages"}),
         "download": frozenset({"subtitle"}),
+    },
+    "bazarr.sync_engine.v1": {
+        "migrate": frozenset({"from_version", "settings"}),
+        "options": frozenset({"field"}),
+        "sync": frozenset({"request"}),
+        "on_task": frozenset({"task_id"}),
+        "on_event": frozenset({"event"}),
+        "on_webhook": frozenset({"request"}),
+        "run_action": frozenset({"action"}),
     },
     "bazarr.transcriber.v1": {
         "options": frozenset({"field"}),
@@ -4275,8 +4399,11 @@ __all__ = [
     "LOCAL_COMMIT_PLACEHOLDER",
     "LOGIN_FLOWS",
     "LOGIN_KEYS",
+    "MEDIA_SOURCE",
     "ManifestValidationError",
+    "NOTIFIER",
     "OCI",
+    "OCR_ENGINE",
     "OPTION_SLOT_RE",
     "PERMISSIONS",
     "PLATFORMS",
@@ -4302,6 +4429,7 @@ __all__ = [
     "SETTING_TYPES",
     "STDIO_WORKER",
     "SUBTITLE_PROVIDER",
+    "SYNC_ENGINE",
     "TRANSCRIBER",
     "TRANSLATOR",
     "UI_ICON_ALLOWLIST",
