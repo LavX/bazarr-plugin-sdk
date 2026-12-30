@@ -1,4 +1,4 @@
-"""Shared base class and MethodSpec builder for standard worker plugin kinds."""
+"""Shared base classes and MethodSpec builder for worker plugin kinds."""
 
 from __future__ import annotations
 
@@ -8,7 +8,31 @@ from .context import PluginContext
 from .kinds import MethodSpec, lifecycle_methods
 
 
-class StandardWorkerPlugin:
+class LifecycleHooksMixin:
+    """Default no-op lifecycle hooks shared by schema-2 plugin base classes."""
+
+    async def on_install(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
+        """Optional hook called after the plugin is installed. Receives no secrets."""
+        return None
+
+    async def on_upgrade(self, from_version: str, ctx: PluginContext | None = None) -> dict[str, Any] | None:
+        """Optional hook called after upgrading from ``from_version``. Receives no secrets."""
+        return None
+
+    async def on_uninstall(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
+        """Optional hook called when the plugin is uninstalled. Receives no secrets."""
+        return None
+
+    async def on_enable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
+        """Optional hook called when the plugin is enabled. Receives no secrets."""
+        return None
+
+    async def on_disable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
+        """Optional hook called when the plugin is disabled. Receives no secrets."""
+        return None
+
+
+class StandardWorkerPlugin(LifecycleHooksMixin):
     """Common defaults for live-attached worker plugin kinds."""
 
     def describe(self) -> dict[str, Any]:
@@ -87,26 +111,6 @@ class StandardWorkerPlugin:
     ) -> dict[str, Any]:
         """Run a manifest-declared settings or media-panel action."""
         raise NotImplementedError
-
-    async def on_install(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called after the plugin is installed. Receives no secrets."""
-        return None
-
-    async def on_upgrade(self, from_version: str, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called after upgrading from ``from_version``. Receives no secrets."""
-        return None
-
-    async def on_uninstall(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is uninstalled. Receives no secrets."""
-        return None
-
-    async def on_enable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is enabled. Receives no secrets."""
-        return None
-
-    async def on_disable(self, ctx: PluginContext | None = None) -> dict[str, Any] | None:
-        """Optional hook called when the plugin is disabled. Receives no secrets."""
-        return None
 
 
 def standard_worker_methods(primary_op: str) -> dict[str, MethodSpec]:
