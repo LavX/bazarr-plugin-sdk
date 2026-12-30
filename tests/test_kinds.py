@@ -27,13 +27,14 @@ from tests.fixtures import plugins
 ROOT = str(Path(__file__).resolve().parent.parent)
 
 
-def test_version_is_bumped_to_0_3_0():
-    assert bazarr_plugin_sdk.__version__ == "0.3.0"
-    assert metadata.version("bazarr-plugin-sdk") == "0.3.0"
+def test_version_is_bumped_to_0_4_0():
+    assert bazarr_plugin_sdk.__version__ == "0.4.0"
+    assert metadata.version("bazarr-plugin-sdk") == "0.4.0"
 
 
 def test_all_expected_kinds_are_registered():
     assert known_kind_apis() == (
+        "bazarr.egress_proxy.v1",
         "bazarr.extension.v1",
         "bazarr.post_processor.v1",
         "bazarr.subtitle_provider.v1",

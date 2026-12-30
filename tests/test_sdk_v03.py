@@ -76,16 +76,17 @@ class _FakeOp:
 
 def test_package_metadata_and_changelog():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.3.0"
+    assert pyproject["project"]["version"] == bazarr_plugin_sdk.__version__ == "0.4.0"
     assert pyproject["project"]["dependencies"] == []
     assert pyproject["project"]["scripts"]["bazarr-plugin"] == "bazarr_plugin_sdk.cli:main"
     pkg_data = pyproject["tool"]["setuptools"]["package-data"]["bazarr_plugin_sdk"]
     assert {"py.typed", "schemas/*.json", "ui/*"} <= set(pkg_data)
 
     dist = metadata.distribution("bazarr-plugin-sdk")
-    assert dist.version == "0.3.0"
+    assert dist.version == bazarr_plugin_sdk.__version__
     assert any(ep.name == "bazarr-plugin" and ep.value == "bazarr_plugin_sdk.cli:main" for ep in dist.entry_points)
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## 0.4.0" in changelog
     assert "## 0.3.0" in changelog
 
 
@@ -93,7 +94,7 @@ def test_context_granted_capabilities_and_sdk_version(monkeypatch):
     monkeypatch.setenv(ENV_HOST_CALLS, json.dumps(["host.media.v1"]))
     ctx = PluginContext(_FakeOp(), kind_api="bazarr.extension.v1", heartbeat_interval=15)
     assert ctx.granted_capabilities == frozenset()
-    assert ctx.sdk_version == bazarr_plugin_sdk.__version__ == "0.3.0"
+    assert ctx.sdk_version == bazarr_plugin_sdk.__version__ == "0.4.0"
     assert ctx.has_capability("host.media.v1") is False
 
     ctx2 = PluginContext(
@@ -142,7 +143,7 @@ def test_context_maps_host_call_error_codes(wire_code, expected_code, expected_r
 def test_loopback_and_process_host_propagate_granted_capabilities():
     with LoopbackHost(plugins.CapabilityProbeExtension) as host:
         res = host.request("run", {"request": {}}).value
-        assert res["sdk_version"] == "0.3.0"
+        assert res["sdk_version"] == bazarr_plugin_sdk.__version__
         assert res["has_media"] is True
         assert res["has_events"] is True
         assert res["has_custom"] is False
@@ -181,7 +182,7 @@ def test_loopback_and_process_host_propagate_granted_capabilities():
         res = host.request("run", {"request": {}}).value
         assert res["has_custom"] is True
         assert res["has_media"] is True
-        assert res["sdk_version"] == "0.3.0"
+        assert res["sdk_version"] == bazarr_plugin_sdk.__version__
 
     with ProcessHost(
         entry,
@@ -473,7 +474,13 @@ def test_subtitle_provider_kind_and_conformance():
         assert found.ok
         assert found.value == {
             "candidates": [
-                {"id": "s1", "language": lang_en, "has_key": True, "has_media_cap": True, "sdk_version": "0.3.0"}
+                {
+                    "id": "s1",
+                    "language": lang_en,
+                    "has_key": True,
+                    "has_media_cap": True,
+                    "sdk_version": bazarr_plugin_sdk.__version__,
+                }
             ]
         }
         dl = host.request(

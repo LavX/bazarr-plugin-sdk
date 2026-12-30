@@ -2,6 +2,15 @@
 
 All notable changes to `bazarr-plugin-sdk` are documented in this file.
 
+## 0.4.0
+
+### Added
+
+- Generic `egress_proxy` plugin kind (`bazarr.egress_proxy.v1`): `EgressProxyPlugin`, `EgressRouteSpec`, `EgressStatus`, `TestResult`, `EGRESS_MODES`, `EGRESS_STATES`, `KIND_API`, and `SPEC`, plus `run_egress_proxy_conformance`.
+- Typed host client sub-clients for `host.egress.v1` (`HostClient.egress`: `get_state`, `apply_route`, `list_local_targets`, `probe_through_proxy`) and `host.managed_service.v1` (`HostClient.managed_service`: `host_capabilities`, `reconcile`, `status`, `restart`, `stop`, `logs`), with matching stateful in-memory fake handlers in `testing/host.py`.
+- `vpn_tunnel` sandbox permission token in `manifest_schema.PERMISSIONS` and JSON Schema.
+- Closed-enum `service_spec` manifest extensions for OCI daemon services: `network_profile` (`none` | `vpn_tunnel`, requiring `vpn_tunnel` permission), `lifecycle` (`on_demand` | `persistent`), `health_mode` (`http_python` | `image_default`), `state_volume` (`/data`), `control_port` (`1024..65535`), `route_profile` `egress_proxy`, `egress_routing` (`inherit` | `bypass`), `runtime_env_allowlist`, and `secret_file_allowlist` (`/data/secrets/*`, requiring `state_volume: "/data"`).
+
 ## 0.3.0
 
 ### Added

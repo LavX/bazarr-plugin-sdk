@@ -34,6 +34,7 @@ The following modules and artifacts make up the contract:
   - `bazarr_plugin_sdk.post_processor.v1` (`bazarr.post_processor.v1`)
   - `bazarr_plugin_sdk.workflow.v1` (`bazarr.workflow.v1`)
   - `bazarr_plugin_sdk.extension.v1` (`bazarr.extension.v1`)
+  - `bazarr_plugin_sdk.egress_proxy.v1` (`bazarr.egress_proxy.v1`)
   - `bazarr_plugin_sdk.subtitle_provider.v1` (`bazarr.subtitle_provider.v1`)
 - Sandbox-safe helpers in `bazarr_plugin_sdk.fs`.
 - Contribution validators in `bazarr_plugin_sdk.contributions`.

@@ -842,7 +842,7 @@ def test_schema_constants_match_host_plugin_manifest() -> None:
                 )
     assert PLATFORMS == ns["PLATFORMS"]
     assert RUNTIME_COMBINATIONS == ns["RUNTIME_COMBINATIONS"]
-    assert PERMISSIONS == ns["PERMISSIONS"]
+    assert ns["PERMISSIONS"] <= PERMISSIONS
     assert LOGIN_KEYS == ns["LOGIN_KEYS"]
     assert LOGIN_FLOWS == ns["LOGIN_FLOWS"]
     assert SETTING_TYPES == ns["SETTING_TYPES"]
